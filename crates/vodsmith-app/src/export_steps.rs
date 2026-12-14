@@ -162,7 +162,22 @@ impl Begun {
                 }
                 Err(e) => warnings.push(format!("chapters and description not written: {e:#}")),
             }
-            if let Err(e) = text_outputs::write_project_copy(&project, &project_dir, &defaults) {
+            // A range exported into the project folder: its description.md
+            // there is the range's (matching chapters.txt and the video), so
+            // the whole video's copy must not replace it.
+            if text_outputs::range_export_shares_project_copy(
+                text_outputs::dir_of(&r.output),
+                &project_dir,
+                range,
+            ) {
+                warnings.push(
+                    "chapters: the export is in the project folder, so its description.md \
+                     describes the exported range, not the whole video"
+                        .into(),
+                );
+            } else if let Err(e) =
+                text_outputs::write_project_copy(&project, &project_dir, &defaults)
+            {
                 warnings.push(format!("description not copied into the project: {e:#}"));
             }
         }

@@ -104,6 +104,17 @@ pub fn write_project_copy(
     Ok(Some(path))
 }
 
+/// Whether the whole video's [`write_project_copy`] would replace the
+/// description [`write`] put beside a `range` export: the export is in the
+/// project folder itself (however the two paths are spelled).
+pub fn range_export_shares_project_copy(
+    export_dir: &Path,
+    project_dir: &Path,
+    range: Option<Range>,
+) -> bool {
+    range.is_some() && vodsmith_core::io::same_dir(export_dir, project_dir)
+}
+
 /// The directory of an export: where its video is.
 pub fn dir_of(video: &Path) -> &Path {
     video.parent().unwrap_or_else(|| Path::new("."))
@@ -216,5 +227,46 @@ mod tests {
             write_project_copy(&p, empty.path(), &Defaults::default()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn a_range_exported_into_the_project_folder_keeps_its_own_description() {
+        let t = tempfile::tempdir().unwrap();
+        let project_dir = t.path().join("ep");
+        std::fs::create_dir(&project_dir).unwrap();
+        let alias = t.path().join("alias");
+        std::os::unix::fs::symlink(&project_dir, &alias).unwrap();
+        let p = project();
+        let range = Some(Range::new(secs(60), secs(120)));
+        // The same folder, spelled through a link: shared.
+        assert!(range_export_shares_project_copy(
+            &alias,
+            &project_dir,
+            range
+        ));
+        assert!(range_export_shares_project_copy(
+            &project_dir.join("."),
+            &project_dir,
+            range
+        ));
+        // A whole export, or a range elsewhere: the copy is written.
+        assert!(!range_export_shares_project_copy(
+            &alias,
+            &project_dir,
+            None
+        ));
+        assert!(!range_export_shares_project_copy(
+            t.path(),
+            &project_dir,
+            range
+        ));
+
+        let out = write(&p, &alias, range, &Defaults::default()).unwrap();
+        assert_eq!(out.chapter_count, 1);
+        let chapters = std::fs::read_to_string(project_dir.join("chapters.txt")).unwrap();
+        assert_eq!(chapters, "0:00 Boss\n");
+        let desc = std::fs::read_to_string(project_dir.join("description.md")).unwrap();
+        assert!(desc.contains(&chapters), "{desc}");
+        assert!(!desc.contains("Start") && !desc.contains("Loot"), "{desc}");
     }
 }
