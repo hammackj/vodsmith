@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=VODsmith
+GenericName=Video Editor
+Comment=Edit gameplay videos for YouTube
+Exec=vodsmith
+Icon=vodsmith
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupWMClass=vodsmith

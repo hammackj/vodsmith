@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.hammackj.vodsmith</id>
+  <launchable type="desktop-id">vodsmith.desktop</launchable>
+  <name>VODsmith</name>
+  <summary>Edit gameplay videos for YouTube</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <url type="homepage">https://github.com/hammackj/vodsmith</url>
+</component>
