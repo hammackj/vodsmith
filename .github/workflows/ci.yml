@@ -27,19 +27,18 @@ jobs:
   check:
     name: clippy and tests
     runs-on: ubuntu-24.04
+    # The media tests need GStreamer 1.28 (Ubuntu 24.04 has 1.24, on which
+    # the engine misbehaves: #47), so they run on Arch, as development does.
+    container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install system packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libges-1.0-dev \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-            gstreamer1.0-libav frei0r-plugins ffmpeg \
-            libxkbcommon-dev libwayland-dev libfontconfig-dev
+          pacman -Syu --noconfirm --needed base-devel git pkgconf \
+            gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
+            gst-plugins-ugly gst-libav gst-editing-services frei0r-plugins \
+            ffmpeg x265 libxkbcommon wayland fontconfig ttf-dejavu
+
+      - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -95,21 +94,18 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       FEATURES: vodsmith-app/transcribe,vodsmith-app/nox,vodsmith-app/eq-logs
+    container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
-
-      # cmake, a C++ compiler and libclang build whisper.cpp (transcribe).
+      # cmake, a C++ compiler and clang build whisper.cpp (transcribe).
       # The CUDA variant needs the CUDA toolkit and is not built here.
       - name: Install system packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config cmake clang libclang-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libges-1.0-dev \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-            gstreamer1.0-libav frei0r-plugins ffmpeg \
-            libxkbcommon-dev libwayland-dev libfontconfig-dev
+          pacman -Syu --noconfirm --needed base-devel git pkgconf cmake clang \
+            gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
+            gst-plugins-ugly gst-libav gst-editing-services frei0r-plugins \
+            ffmpeg x265 libxkbcommon wayland fontconfig ttf-dejavu
+
+      - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
