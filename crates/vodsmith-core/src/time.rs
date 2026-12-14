@@ -410,7 +410,10 @@ impl FrameRate {
         let value = num as f64 / scale as f64;
         let n = (value * 1.001).round();
         if n >= 1.0 && (value - n * 1000.0 / 1001.0).abs() < 0.01 {
-            return Some(FrameRate::new(n as u32 * 1000, 1001));
+            // n is below 1.001e9 here (at most 9 integer digits), so the u64
+            // product is exact; only the u32 rate can overflow.
+            let num = u32::try_from(n as u64 * 1000).ok()?;
+            return Some(FrameRate::new(num, 1001));
         }
         Some(FrameRate::new(u32::try_from(num).ok()?, u32::try_from(scale).ok()?).reduced())
     }
@@ -535,7 +538,10 @@ pub fn parse_time(input: &str, rate: FrameRate) -> Result<Ns, TimeParseError> {
                 if m >= 60 || sec >= 60 || ff >= u64::from(rate.nominal_fps()) {
                     return Err(err("timecode field out of range"));
                 }
-                let frames = (h * 3600 + m * 60 + sec) * u64::from(rate.nominal_fps()) + ff;
+                // Widened so that huge hour fields cannot overflow before the
+                // range checks below.
+                let secs = u128::from(h) * 3600 + u128::from(m) * 60 + u128::from(sec);
+                let frames = secs * u128::from(rate.nominal_fps()) + u128::from(ff);
                 let frames = i64::try_from(frames).map_err(|_| err("number too large"))?;
                 i128::from(rate.frame_to_ns(frames).0)
             }
@@ -812,6 +818,71 @@ mod tests {
         ] {
             assert!(parse_time(bad, r).is_err(), "{bad:?} should fail");
         }
+    }
+
+    #[test]
+    fn parse_timecode_hours_near_integer_limits() {
+        let r = FrameRate::new(30, 1);
+        let reason = |s: &str| parse_time(s, r).unwrap_err().reason;
+        // The 1000 hour limit itself.
+        assert_eq!(
+            parse_time("1000:00:00:00", r),
+            Ok(Ns(1000 * 3600 * NS_PER_SEC as i64))
+        );
+        assert_eq!(
+            reason("1000:00:00:01"),
+            "time too large (the limit is 1000 hours)"
+        );
+        // At 30 fps an hour is 108_000 frames; 85401592933840 hours is the
+        // most whose frame count fits an i64.
+        assert_eq!(
+            reason("85401592933839:00:00:00"),
+            "time too large (the limit is 1000 hours)"
+        );
+        assert_eq!(
+            reason("85401592933840:00:00:00"),
+            "time too large (the limit is 1000 hours)"
+        );
+        assert_eq!(reason("85401592933841:00:00:00"), "number too large");
+        // This many hours wraps a u64 frame count to 104_384 frames, a valid
+        // looking 58 minutes, if the arithmetic is not widened.
+        assert_eq!(reason("170803185867682:00:00:00"), "number too large");
+        // u64::MAX / 3600 is the most hours whose seconds fit a u64.
+        assert_eq!(reason("5124095576030430:59:59:29"), "number too large");
+        assert_eq!(reason("5124095576030431:59:59:29"), "number too large");
+        assert_eq!(reason("5124095576030432:00:00:00"), "number too large");
+        assert_eq!(reason("18446744073709551615:59:59:29"), "number too large");
+        assert_eq!(
+            reason("18446744073709551616:00:00:00"),
+            "bad timecode field"
+        );
+        // Frame counts around i64::MAX.
+        assert_eq!(
+            reason("9223372036854775807f"),
+            "time too large (the limit is 1000 hours)"
+        );
+        assert_eq!(reason("9223372036854775808f"), "number too large");
+    }
+
+    #[test]
+    fn decimal_rate_near_u32_limit() {
+        // 4290676.32 is within 0.01 of 4294967 * 1000/1001, the largest NTSC
+        // rate whose numerator fits a u32.
+        assert_eq!(
+            FrameRate::from_decimal("4290675.32"),
+            Some(FrameRate::new(4_294_966_000, 1001))
+        );
+        assert_eq!(
+            FrameRate::from_decimal("4290676.32"),
+            Some(FrameRate::new(4_294_967_000, 1001))
+        );
+        assert_eq!(FrameRate::from_decimal("4290677.32"), None);
+        assert_eq!(FrameRate::from_decimal("999999999.999"), None);
+        assert_eq!(
+            FrameRate::from_decimal("999999999"),
+            Some(FrameRate::new(999_999_999, 1))
+        );
+        assert_eq!(FrameRate::from_decimal("9999999999"), None);
     }
 
     proptest! {
