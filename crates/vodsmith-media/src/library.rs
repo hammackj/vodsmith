@@ -320,30 +320,57 @@ pub fn copy_atomic(src: &Path, dest: &Path) -> Result<()> {
 }
 
 /// [`write_atomic`] with the content written by `write` into the (empty,
-/// unique) temp file. A failure at any step removes the temp file and
-/// leaves `path` as it was.
+/// unique) temp file. A failure at any step removes the temp file this call
+/// created and leaves `path` as it was.
 pub fn write_atomic_with(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    write_atomic_named(path, write, |name| {
+        let mut tmp = std::ffi::OsString::from(".");
+        tmp.push(name);
+        tmp.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        tmp
+    })
+}
+
+/// How many temp names [`write_atomic_with`] tries before it gives up.
+const TEMP_TRIES: u32 = 16;
+
+/// [`write_atomic_with`] with the temp file named by `temp_name`, given the
+/// file name of `path`.
+fn write_atomic_named(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    mut temp_name: impl FnMut(&std::ffi::OsStr) -> std::ffi::OsString,
+) -> Result<()> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
     std::fs::create_dir_all(dir).map_err(|e| MediaError::io(dir, e))?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(path.file_name().unwrap_or_default());
-    tmp_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = dir.join(tmp_name);
+    // A taken name is someone else's file (a stale one of an earlier process
+    // with the same id): another name is tried, and only the file this call
+    // created is ever removed.
+    let mut tries = 1;
+    let (tmp, mut f) = loop {
+        let tmp = dir.join(temp_name(path.file_name().unwrap_or_default()));
+        match std::fs::File::create_new(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => {
+                tries += 1;
+            }
+            Err(e) => return Err(MediaError::io(&tmp, e)),
+        }
+    };
     let written = (|| {
         let io = |e| MediaError::io(&tmp, e);
-        let mut f = std::fs::File::create_new(&tmp).map_err(io)?;
         write(&mut f).map_err(io)?;
         f.sync_all().map_err(io)?;
         drop(f);
@@ -436,6 +463,55 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["copy.bin"], "no temp file left");
         assert!(copy_atomic(&t.path().join("missing"), &dest).is_err());
+    }
+
+    /// Temp names for [`write_atomic_named`], in order, then the last one
+    /// again.
+    fn names(list: &[&str]) -> impl FnMut(&std::ffi::OsStr) -> std::ffi::OsString {
+        let list: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+        let mut i = 0;
+        move |_| {
+            let n = list[i.min(list.len() - 1)].clone();
+            i += 1;
+            n.into()
+        }
+    }
+
+    #[test]
+    fn a_taken_temp_name_is_left_alone_and_another_is_used() {
+        let t = tempfile::tempdir().unwrap();
+        let dest = t.path().join("b.json");
+        let taken = t.path().join("taken.tmp");
+        std::fs::write(&taken, b"someone else's").unwrap();
+        let write = |f: &mut std::fs::File| std::io::Write::write_all(f, b"new");
+        write_atomic_named(&dest, write, names(&["taken.tmp", "free.tmp"])).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"someone else's");
+        assert!(!t.path().join("free.tmp").exists());
+        // Every name taken: it gives up, and still removes nothing.
+        let err = write_atomic_named(&dest, write, names(&["taken.tmp"]));
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"someone else's");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new", "target untouched");
+    }
+
+    #[test]
+    fn a_failed_write_removes_only_its_own_temp_file() {
+        let t = tempfile::tempdir().unwrap();
+        let dest = t.path().join("b.json");
+        std::fs::write(&dest, b"old").unwrap();
+        let fail = |_: &mut std::fs::File| Err(std::io::Error::other("boom"));
+        assert!(write_atomic_with(&dest, fail).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old", "target untouched");
+        assert!(no_temp_files(t.path()), "no temp file left");
+        // After a taken name: the file it made instead is the one removed.
+        let taken = t.path().join("taken.tmp");
+        std::fs::write(&taken, b"someone else's").unwrap();
+        let err = write_atomic_named(&dest, fail, names(&["taken.tmp", "mine.tmp"]));
+        assert!(err.is_err());
+        assert!(!t.path().join("mine.tmp").exists(), "its own temp removed");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"someone else's");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old", "target untouched");
     }
 
     #[test]
