@@ -381,3 +381,37 @@ fn silence_and_activity_run_before_the_proxy_is_built() {
         assert!(waited < 4, "activity and silence did not run: {e}");
     }
 }
+
+/// Adding a recording to a transcribe build with no whisper model
+/// installed queues no transcript and shows no error: the automatic
+/// transcription stays quiet, and the Transcribe button says what is
+/// missing.
+#[cfg(feature = "transcribe")]
+#[test]
+fn adding_a_recording_without_a_model_neither_transcribes_nor_complains() {
+    let Some(mut ed) = Editor::with_recording() else {
+        return;
+    };
+    // Looked up once the editor has set up its own folders.
+    let model = vodsmith_media::settings::AnalysisSettings::default().whisper_model;
+    if !matches!(vodsmith_media::models::installed_path(&model), Ok(None)) {
+        eprintln!("skipping: whisper model {model} is installed");
+        return;
+    }
+    // The transcript would be queued once the proxy audio exists, and its
+    // failure reported with the rest of the derived media.
+    ed.settle("the derived media is built", |a| {
+        a.jobs_for_test().is_some_and(|q| {
+            q.statuses()
+                .iter()
+                .any(|s| s.kind == JobKind::Proxy && s.state == JobState::Done)
+        })
+    });
+    ed.frames(10);
+    assert_eq!(ed.transcript_jobs(), 0);
+    let toasts = ed.app().toast_texts();
+    assert!(
+        !toasts.iter().any(|t| t.contains("transcript")),
+        "toasts: {toasts:?}"
+    );
+}
