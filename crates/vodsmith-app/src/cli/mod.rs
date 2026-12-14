@@ -476,6 +476,7 @@ fn parse_fps(s: &str) -> Result<FrameRate, String> {
         )
     };
     let below = || format!("frame rate {s:?} is below the minimum of {MIN_FPS} fps");
+    let above = || format!("frame rate {s:?} is above the maximum of {MAX_FPS} fps");
     let t = s.trim();
     // Anything that is not a number gets the format message; a number that is
     // zero, negative or under the minimum gets the range message.
@@ -501,7 +502,8 @@ fn parse_fps(s: &str) -> Result<FrameRate, String> {
             d.trim().parse().map_err(|_| bad())?,
         )
     } else {
-        FrameRate::from_decimal(t).ok_or_else(bad)?
+        // A decimal too large for a u32 rate is out of range, not malformed.
+        FrameRate::from_decimal(t).ok_or_else(|| if value > MAX_FPS { above() } else { bad() })?
     };
     if !rate.is_valid() {
         return Err(bad());
@@ -512,9 +514,7 @@ fn parse_fps(s: &str) -> Result<FrameRate, String> {
         return Err(below());
     }
     if fps > MAX_FPS {
-        return Err(format!(
-            "frame rate {s:?} is above the maximum of {MAX_FPS} fps"
-        ));
+        return Err(above());
     }
     Ok(rate)
 }
@@ -1143,5 +1143,15 @@ mod tests {
         assert!(parse_fps("240").is_ok());
         assert!(parse_fps("1000000").is_err());
         assert!(parse_fps("4800/1").is_err());
+    }
+
+    #[test]
+    fn fps_too_large_for_a_u32_rate_is_above_the_maximum() {
+        // 4290676.32 is the NTSC rate 4294967000/1001, the largest whose
+        // numerator fits a u32; the decimals either side straddle that limit.
+        for s in ["4290675.32", "4290676.32", "4290677.32", "999999999.999"] {
+            let e = parse_fps(s).unwrap_err();
+            assert!(e.contains("above the maximum"), "{s}: {e}");
+        }
     }
 }
