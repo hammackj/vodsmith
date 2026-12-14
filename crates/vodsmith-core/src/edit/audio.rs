@@ -7,12 +7,14 @@
 //! Fades are snapped to whole frames. If they would not fit the clip they are
 //! clamped (and a note says so): the value being set gives way to the one
 //! that stays, and when both are set `fade_in` is placed first.
+//! The timing lives in `edit::fade_times`, shared with `SetClipFades`.
 
 use std::collections::HashSet;
 
 use crate::model::{ClipId, Project, TrackKind, format_gain};
 use crate::time::Ns;
 
+use super::fade_times::fit_fades;
 use super::plan::Work;
 use super::tracks::valid_gain;
 use super::{EditCommand, EditError};
@@ -56,27 +58,15 @@ pub(super) fn set_clip_audio(
         if !wanted.contains(&c.id) {
             continue;
         }
-        let dur = c.duration;
-        let snap = |w: &Work, t: Ns| w.ns(w.frame(t));
-        let (mut fi, mut fo) = (c.fade_in, c.fade_out);
-        match (fade_in, fade_out) {
-            (Some(a), Some(b)) => {
-                fi = snap(&w, a).min(dur);
-                fo = snap(&w, b).min(dur - fi);
-            }
-            (Some(a), None) => fi = snap(&w, a).min(dur - fo),
-            (None, Some(b)) => fo = snap(&w, b).min(dur - fi),
-            (None, None) => {}
-        }
-        if fade_in.is_some_and(|a| snap(&w, a) != fi) || fade_out.is_some_and(|b| snap(&w, b) != fo)
-        {
-            local_notes.push(format!(
-                "{}: fades clamped to fit the clip (in {}, out {})",
-                c.id,
-                fi.to_clock(),
-                fo.to_clock()
-            ));
-        }
+        let fit = fit_fades(
+            w.fps,
+            c.duration,
+            (c.fade_in, c.fade_out),
+            fade_in,
+            fade_out,
+        );
+        local_notes.extend(fit.clamp_note(c.id));
+        let (fi, fo) = (fit.fade_in, fit.fade_out);
         let c = &mut w.clips[i];
         changed |= c.fade_in != fi || c.fade_out != fo || gain.is_some_and(|g| g != c.gain);
         c.fade_in = fi;

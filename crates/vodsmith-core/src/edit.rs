@@ -27,6 +27,7 @@ mod describe;
 mod ducking;
 mod effects;
 mod episode;
+mod fade_times;
 mod fades;
 mod identity;
 mod jl;
