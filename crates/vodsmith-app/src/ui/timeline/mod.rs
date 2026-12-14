@@ -13,6 +13,8 @@
 //! - `zoom`, `zoombar`: wheel mapping, zoom keys, the zoom scrollbar
 //! - `fades`: fade handles and envelope on clips
 //! - `transitions`: transition boxes, their drag and menus
+//! - `gesture`: the phases of `handle_input` (wheel, keys, press, update,
+//!   release, double-click)
 //!
 //! This module wires them together: input handling and the legend row.
 //! The timeline never mutates the project: gestures queue `EditCommand`s
@@ -25,6 +27,7 @@ mod duck_line;
 pub mod events;
 mod fades;
 mod geometry;
+mod gesture;
 mod headers;
 mod jlcut;
 mod keyword_lane;
@@ -45,7 +48,7 @@ pub(crate) mod testing;
 
 use std::time::Instant;
 
-use egui::{Key, Pos2, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Pos2, Rect, RichText, Sense, Ui, pos2, vec2};
 use vodsmith_core::edit::EditCommand;
 use vodsmith_core::gain::GainTarget;
 use vodsmith_core::model::{ClipId, CutId, MarkerId, Project, TrackId, TrackKind, TransitionId};
@@ -696,6 +699,11 @@ fn zoom_slider(ui: &mut Ui, state: &mut TimelineState, duration: Ns) {
     }
 }
 
+/// One frame of timeline input. The order matters and is kept here: the
+/// input is sampled once, then the wheel, the keys (Esc may cancel the
+/// gesture before the pointer is looked at), the razor line, the press, the
+/// update (on release too, so the edit uses the final position), the
+/// release, the double-clicks and the cursor.
 fn handle_input(
     ui: &Ui,
     state: &mut TimelineState,
@@ -703,450 +711,44 @@ fn handle_input(
     rect: Rect,
     response: &egui::Response,
 ) {
-    let (scroll, zoom, mods, pressed, released, down, pos, dt_keys) = ui.input(|i| {
-        (
-            i.smooth_scroll_delta,
-            i.zoom_delta(),
-            i.modifiers,
-            i.pointer.primary_pressed(),
-            i.pointer.primary_released(),
-            i.pointer.primary_down(),
-            i.pointer.latest_pos(),
-            (
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::N) && !i.modifiers.any(),
-                i.key_pressed(Key::F3),
-            ),
-        )
-    });
-    let duration = project.timeline_duration();
+    let input = gesture::FrameInput::sample(ui);
+    let mods = input.mods;
+    let at = input.pos.map(|p| pos2(p.x - rect.min.x, p.y - rect.min.y));
 
-    // Wheel (see `zoom::wheel_action`): Ctrl+wheel and pinch always zoom
-    // around the pointer; the plain wheel zooms, or scrolls with the
-    // Kdenlive-style setting; Shift scrolls; Alt or the headers scroll tracks.
-    if let (true, Some(p)) = (response.hovered(), response.hover_pos()) {
-        let x = p.x - rect.min.x;
-        let over_headers = x < state.view.header_w;
-        let kdenlive = zoom::kdenlive_wheel(ui.ctx());
-        let wheel = zoom::wheel_action(kdenlive, over_headers, mods.alt, mods.shift);
-        if zoom != 1.0 {
-            state.view.zoom_at(x, f64::from(zoom), duration);
-            state.touch_view();
-        } else if mods.command && scroll.y != 0.0 && !over_headers {
-            // (egui turns Ctrl+wheel into `zoom` itself; this is the fallback.)
-            state
-                .view
-                .zoom_at(x, f64::from(scroll.y * 0.01).exp(), duration);
-            state.touch_view();
-        } else if scroll != Vec2::ZERO {
-            match wheel {
-                zoom::Wheel::ScrollTracks => {
-                    state.view.scroll_tracks_by(-(scroll.y + scroll.x), project);
-                }
-                zoom::Wheel::ScrollTime => {
-                    state.view.scroll_by_px(-(scroll.y + scroll.x), duration);
-                    state.touch_view();
-                }
-                zoom::Wheel::ZoomAround => {
-                    if scroll.x != 0.0 {
-                        state.view.scroll_by_px(-scroll.x, duration);
-                    }
-                    if scroll.y != 0.0 {
-                        state
-                            .view
-                            .zoom_at(x, f64::from(scroll.y * 0.01).exp(), duration);
-                    }
-                    state.touch_view();
-                }
-            }
-        }
-    }
+    gesture::wheel(ui, state, project, rect, response, &input);
 
     let mut g = std::mem::replace(&mut state.gesture, Gesture::None);
-
     // Keys (not while a text field has focus).
     if !ui.ctx().egui_wants_keyboard_input() {
-        if dt_keys.0 {
-            if matches!(
-                g,
-                Gesture::Drag(_)
-                    | Gesture::FadeDrag { .. }
-                    | Gesture::TransitionPress { .. }
-                    | Gesture::TransitionDrag { .. }
-                    | Gesture::MarkerDrag { .. }
-                    | Gesture::MarkerPress { .. }
-                    | Gesture::ClipPress { .. }
-            ) {
-                // Esc cancels the drag: nothing is issued on release.
-                clear_drag_visuals(state);
-                end_preview(state);
-                g = Gesture::Cancelled;
-            } else if state.cut_tool {
-                state.cut_tool = false;
-                state.cut_line = None;
-            } else if !matches!(g, Gesture::Cancelled) {
-                state.selection.clear();
-            }
-        }
-        if dt_keys.1 {
-            state.snap_enabled = !state.snap_enabled;
-        }
-        if dt_keys.2 {
-            state.show_overlay = !state.show_overlay;
-        }
+        gesture::keys(state, &mut g, &input);
     }
 
     let snap_on = state.snap_ctx_enabled(mods.shift);
-    let rel = |p: Pos2| pos2(p.x - rect.min.x, p.y - rect.min.y);
-
     // The razor tool snaps unless Alt is held; Shift means every track.
     let cut_snap = state.snap_enabled && !mods.alt;
-    // The razor line follows the mouse over the lanes.
-    state.cut_line = None;
-    if state.cut_tool
-        && matches!(g, Gesture::None)
+    gesture::razor_line(state, project, response, &g, at, cut_snap);
+
+    if input.pressed
         && response.hovered()
-        && let Some(p) = pos.map(rel)
-        && in_cut_area(state, project, p)
+        && let Some(p) = at
     {
-        let (t, _) = snapped_time(state, project, p.x, cut_snap, true);
-        state.cut_line = Some(state.view.fps.snap(t));
+        gesture::press(state, project, &mut g, p, mods, snap_on, cut_snap);
     }
-
-    if pressed
-        && response.hovered()
-        && let Some(p) = pos.map(rel)
+    if (input.down || input.released)
+        && !input.pressed
+        && let Some(p) = at
     {
-        if state.cut_tool && in_cut_area(state, project, p) {
-            cut_click(state, project, p, mods.shift, cut_snap);
-            g = Gesture::Cancelled;
-        } else if let Some((id, side, center)) = fades::handle_at(project, &state.view, p) {
-            g = Gesture::FadeDrag {
-                id,
-                side,
-                grab_dx: p.x - center.x,
-                to: project.clip(id).map_or(Ns::ZERO, |c| match side {
-                    Side::In => c.fade_in,
-                    Side::Out => c.fade_out,
-                }),
-            };
-        } else if let Some((id, part)) = transitions::hit(project, &state.view, p) {
-            state.selection.select_transition(id);
-            g = Gesture::TransitionPress {
-                id,
-                resize: part == transitions::BoxHit::Edge,
-                origin: p,
-            };
-        } else if let Some(id) = cuts::hit(project, &state.view, p) {
-            g = Gesture::CutPress {
-                id,
-                origin: p,
-                additive: mods.shift,
-            };
-        } else {
-            match state.view.hit(project, p) {
-                Hit::Ruler(_) => {
-                    let chip = state
-                        .suggestions
-                        .iter()
-                        .position(|r| paint::suggestion_chip(&state.view, r.start).contains(p));
-                    if let Some(i) = chip {
-                        state.suggestion_click = Some(i);
-                    } else if let Some(id) = state.view.marker_at(project, p.x) {
-                        state.selection.select_marker(id);
-                        g = Gesture::MarkerPress { id, origin: p };
-                    } else {
-                        g = Gesture::Scrub;
-                        scrub_to(state, project, p.x, snap_on);
-                        state.scrub_frame =
-                            Some(project.settings.fps.ns_to_frame_floor(state.playhead));
-                        state.seek_request = Some((state.playhead, SeekMode::Accurate));
-                    }
-                }
-                Hit::ClipBody(id) => {
-                    // Pressing an unselected clip selects it now, so a drag moves it.
-                    if !state.selection.contains(id) {
-                        state.selection.select_clip(project, id, mods.shift);
-                    }
-                    g = Gesture::ClipPress {
-                        id,
-                        edge: None,
-                        additive: mods.shift,
-                        origin: p,
-                    };
-                }
-                Hit::ClipEdge(id, edge) => {
-                    g = Gesture::ClipPress {
-                        id,
-                        edge: Some(edge),
-                        additive: mods.shift,
-                        origin: p,
-                    };
-                }
-                Hit::Lane(..) | Hit::Empty if p.x >= state.view.header_w => {
-                    let (start, _) = snapped_time(state, project, p.x, snap_on, true);
-                    g = Gesture::Marquee {
-                        start,
-                        origin: p,
-                        moved: false,
-                    };
-                }
-                _ => {}
-            }
-        }
+        gesture::update(state, project, &mut g, p, input.down, mods, snap_on);
     }
-
-    if (down || released)
-        && !pressed
-        && let Some(p) = pos.map(rel)
-    {
-        // A press that travelled past the slop becomes a drag.
-        match g {
-            Gesture::ClipPress {
-                id, edge, origin, ..
-            } if (p - origin).length() > DRAG_SLOP_PX => {
-                let drag = match edge {
-                    // Ctrl on a linked audio clip's edge: a J or L cut.
-                    Some(e) if mods.command => {
-                        Drag::audio_edge(project, id, e).or_else(|| Drag::trim(project, id, e))
-                    }
-                    Some(e) => Drag::trim(project, id, e),
-                    // Alt on a clip's body: slip its source.
-                    None if mods.alt => Drag::slip(project, id, state.view.t_for(origin.x)),
-                    None => {
-                        let ids: Vec<ClipId> = if state.selection.contains(id) {
-                            state.selection.clips.iter().copied().collect()
-                        } else {
-                            project.linked(id)
-                        };
-                        Some(Drag::moving(ids, id, state.view.t_for(origin.x)))
-                    }
-                };
-                g = drag.map_or(Gesture::Cancelled, Gesture::Drag);
-            }
-            Gesture::CutPress { origin, .. } if (p - origin).length() > DRAG_SLOP_PX => {
-                g = Gesture::Cancelled;
-            }
-            Gesture::TransitionPress {
-                id,
-                resize: true,
-                origin,
-            } if (p - origin).length() > DRAG_SLOP_PX => {
-                let to = project.transition(id).map_or(Ns::ZERO, |t| t.duration);
-                g = Gesture::TransitionDrag { id, to };
-            }
-            Gesture::MarkerPress { id, origin } if (p - origin).length() > DRAG_SLOP_PX => {
-                let at = project
-                    .markers
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map_or(Ns::ZERO, |m| m.at);
-                g = Gesture::MarkerDrag { id, to: at };
-            }
-            _ => {}
-        }
-
-        let t = state.view.t_for(p.x);
-        match &mut g {
-            Gesture::Scrub if down => {
-                let before = state.playhead;
-                scrub_to(state, project, p.x, snap_on);
-                // One Fast seek per displayed frame: moves within a frame (or
-                // a pixel) add nothing, and the engine coalesces the rest.
-                let frame = project.settings.fps.ns_to_frame_floor(state.playhead);
-                if state.playhead != before && state.scrub_frame != Some(frame) {
-                    state.scrub_frame = Some(frame);
-                    state.seek_request = Some((state.playhead, SeekMode::Fast));
-                }
-            }
-            Gesture::Drag(d) => {
-                let guide = if d.is_slip() {
-                    d.update_slip(&state.view, t);
-                    None
-                } else if d.is_trim() {
-                    d.ripple = mods.alt;
-                    let guide = d.update_trim(project, &state.view, t, snap_on, state.playhead);
-                    // Show the frame at the edge while it is dragged.
-                    if let Some(pt) = d.preview_time(&state.view)
-                        && state.preview_at != Some(pt)
-                    {
-                        state.preview_at = Some(pt);
-                        state.seek_request = Some((pt, SeekMode::Fast));
-                    }
-                    guide
-                } else {
-                    let lane_track = state.view.track_at_y(p.y);
-                    d.update_move(project, &state.view, t, lane_track, snap_on, state.playhead)
-                };
-                state.snap_guide = guide;
-                state.ghosts = d.ghosts(project);
-                state.ghost_ripple = d.ripple;
-                state.ghost_label = d.slip_label(project);
-            }
-            Gesture::FadeDrag {
-                id,
-                side,
-                grab_dx,
-                to,
-            } => {
-                if let Some(c) = project.clip(*id) {
-                    let other = match side {
-                        Side::In => c.fade_out,
-                        Side::Out => c.fade_in,
-                    };
-                    *to = fades::fade_for_drag(
-                        &state.view,
-                        c,
-                        *side,
-                        p.x,
-                        *grab_dx,
-                        other,
-                        state.view.fps,
-                    );
-                }
-            }
-            Gesture::TransitionDrag { id, to } => {
-                if let Some(t) = project.transition(*id) {
-                    *to = transitions::duration_for_drag(
-                        project,
-                        &state.view,
-                        t,
-                        p.x,
-                        state.view.fps,
-                    );
-                }
-            }
-            Gesture::MarkerDrag { id, to } => {
-                let ctx = SnapContext {
-                    playhead: Some(state.playhead),
-                    exclude_marker: Some(*id),
-                    ..Default::default()
-                };
-                let (at, target) = snap_with(state, project, p.x, snap_on, ctx);
-                *to = at;
-                state.snap_guide = target.map(|_| at);
-                state.marker_ghost = Some((*id, at));
-            }
-            Gesture::Marquee {
-                start,
-                origin,
-                moved,
-            } if *moved || (p - *origin).length() > DRAG_SLOP_PX => {
-                *moved = true;
-                let start = *start;
-                let (end, target) = snapped_time(state, project, p.x, snap_on, true);
-                state.selection.set_range(start, end);
-                state.snap_guide = target.map(|_| end);
-            }
-            _ => {}
-        }
-    }
-
-    if released {
-        match std::mem::replace(&mut g, Gesture::None) {
-            // A click without a drag.
-            Gesture::ClipPress { id, additive, .. } => {
-                state.selection.select_clip(project, id, additive);
-            }
-            Gesture::CutPress { id, additive, .. } => {
-                state.selection.select_cut(id, additive);
-            }
-            Gesture::Drag(d) => {
-                // The one command of the whole drag.
-                state.edits.extend(d.command());
-                end_preview(state);
-            }
-            Gesture::FadeDrag { id, side, to, .. } => {
-                // The one command of the whole drag.
-                if let Some(c) = project.clip(id) {
-                    let current = match side {
-                        Side::In => c.fade_in,
-                        Side::Out => c.fade_out,
-                    };
-                    if current != to {
-                        let (fade_in, fade_out) = match side {
-                            Side::In => (Some(to), None),
-                            Side::Out => (None, Some(to)),
-                        };
-                        let audio = project
-                            .track(c.track)
-                            .is_some_and(|t| t.kind == TrackKind::Audio);
-                        if audio {
-                            state.edits.push(EditCommand::SetClipAudio {
-                                ids: vec![id],
-                                gain: None,
-                                fade_in,
-                                fade_out,
-                            });
-                        } else {
-                            // Picture and linked audio in one step; Alt: the
-                            // picture only.
-                            state.edits.extend(
-                                vodsmith_api::transitions::build_set_clip_fades(
-                                    project, id, fade_in, fade_out, mods.alt,
-                                )
-                                .ok(),
-                            );
-                        }
-                    }
-                }
-            }
-            Gesture::TransitionDrag { id, to } => {
-                state
-                    .edits
-                    .extend(transitions::drag_command(project, id, to));
-            }
-            Gesture::MarkerDrag { id, to } => {
-                if project.markers.iter().any(|m| m.id == id && m.at != to) {
-                    state.edits.push(EditCommand::MoveMarker { id, to });
-                }
-            }
-            Gesture::Scrub => {
-                state.seek_request = Some((state.playhead, SeekMode::Accurate));
-            }
-            Gesture::Marquee { moved: false, .. } if !mods.shift => state.selection.clear(),
-            _ => {}
-        }
-        clear_drag_visuals(state);
+    if input.released {
+        gesture::release(state, project, &mut g, mods);
     }
     state.gesture = g;
 
-    // Double-click a marker to rename it.
-    if response.double_clicked()
-        && let Some(p) = pos.map(rel)
-        && matches!(state.view.hit(project, p), Hit::Ruler(_))
-        && let Some(id) = state.view.marker_at(project, p.x)
-        && let Some(m) = project.markers.iter().find(|m| m.id == id)
-    {
-        state.rename = Some(Rename {
-            target: RenameTarget::Marker(id),
-            text: m.name.clone(),
-            fresh: true,
-        });
+    if response.double_clicked() {
+        gesture::double_click(state, project, input.pos, at);
     }
-
-    // Double-click a transition to open its inspector.
-    let on_transition = if response.double_clicked()
-        && let (Some(screen), Some(p)) = (pos, pos.map(rel))
-        && let Some((id, _)) = transitions::hit(project, &state.view, p)
-    {
-        state.transition_request = Some((id, screen));
-        true
-    } else {
-        false
-    };
-
-    // Double-click a clip to open its inspector (audio and fades, or the
-    // title editor).
-    if !on_transition
-        && response.double_clicked()
-        && let (Some(screen), Some(p)) = (pos, pos.map(rel))
-        && let Hit::ClipBody(id) | Hit::ClipEdge(id, _) = state.view.hit(project, p)
-    {
-        state.audio_request = Some((id, screen));
-    }
-
-    set_cursor(ui, state, project, response, pos.map(rel));
+    set_cursor(ui, state, project, response, at);
 }
 
 /// True over the lanes' content (not the ruler, the headers or below the
