@@ -94,6 +94,54 @@ pub(crate) fn work_size(canvas: (u32, u32), project: (u32, u32)) -> (u32, u32) {
     (w.max(2) & !1, 1080)
 }
 
+/// Whether frei0r's `tint0r` takes the bytes of a BGRA frame for RGBA, so
+/// that asking it for red gives blue. frei0r 3.7 did; 3.9 reads
+/// them as BGRA. Measured once, by tinting one small frame red; when that
+/// cannot run, the older behaviour is assumed.
+fn tint0r_swaps_red_and_blue() -> bool {
+    static SWAPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SWAPS.get_or_init(|| {
+        let swaps = measure_tint0r();
+        if swaps.is_none() {
+            tracing::warn!("could not measure frei0r tint0r's channel order; assuming RGBA");
+        }
+        swaps.unwrap_or(true)
+    })
+}
+
+/// Tints a 4x4 BGRA frame pure red through `tint0r` and reads which byte
+/// came out full: the red one (`Some(false)`) or the blue one (`Some(true)`).
+fn measure_tint0r() -> Option<bool> {
+    // GES first: initialising it while another pipeline runs can hang.
+    ges::init().ok()?;
+    let pipeline = gst::parse::launch(
+        "videotestsrc num-buffers=1 ! \
+         capsfilter caps=video/x-raw,format=BGRA,width=4,height=4 ! \
+         frei0r-filter-tint0r tint-amount=1 \
+         map-black-to-r=1 map-black-to-g=0 map-black-to-b=0 \
+         map-white-to-r=1 map-white-to-g=0 map-white-to-b=0 ! \
+         appsink name=sink sync=false",
+    )
+    .ok()?
+    .downcast::<gst::Pipeline>()
+    .ok()?;
+    let sink = pipeline
+        .by_name("sink")?
+        .downcast::<gst_app::AppSink>()
+        .ok()?;
+    pipeline.set_state(gst::State::Playing).ok()?;
+    let sample = sink.try_pull_sample(gst::ClockTime::from_seconds(5));
+    let _ = pipeline.set_state(gst::State::Null);
+    let buffer = sample?.buffer_owned()?;
+    let map = buffer.map_readable().ok()?;
+    // BGRA: byte 0 is blue, byte 2 is red.
+    match (map.first()?, map.get(2)?) {
+        (b, r) if *r > 200 && *b < 50 => Some(false),
+        (b, r) if *b > 200 && *r < 50 => Some(true),
+        _ => None,
+    }
+}
+
 /// The bin description for `c`: works at `work` (see [`work_size`]) on a
 /// project of `size`.
 pub(crate) fn bin(c: &CensorParams, size: (u32, u32), work: (u32, u32)) -> String {
@@ -119,9 +167,13 @@ pub(crate) fn bin(c: &CensorParams, size: (u32, u32), work: (u32, u32)) -> Strin
         }
         CensorStyle::Solid { colour: [r, g, b] } => {
             let f = |v: u8| f64::from(v) / 255.0;
-            // frei0r's tint0r names its channels the other way round from
-            // the BGRA caps (measured: asking for red gives blue), so swap.
-            let (r, b) = (b, r);
+            // tint0r's red and blue are the BGRA caps' blue and red in
+            // frei0r 3.7 and match them in 3.9: ask it which.
+            let (r, b) = if tint0r_swaps_red_and_blue() {
+                (b, r)
+            } else {
+                (r, b)
+            };
             format!(
                 "videoconvert ! capsfilter caps=video/x-raw,format=BGRA ! \
                  frei0r-filter-tint0r tint-amount=1 \
