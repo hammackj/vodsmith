@@ -68,8 +68,9 @@ keys, analysis, export, agent and CLI reference.
 - Rust 1.96 or newer, edition 2024 (1.96 is the oldest that builds the
   locked dependencies, and CI checks it). `rust-toolchain.toml` picks the
   stable channel for you when you use rustup.
-- GStreamer 1.24 or newer with **GStreamer Editing Services**, the base,
-  good, bad and ugly plugin sets, and gst-libav.
+- GStreamer 1.28 or newer with **GStreamer Editing Services**, the base,
+  good, bad and ugly plugin sets, and gst-libav. CI tests 1.28. VODsmith
+  builds against 1.24, but its engine does not work right there (#47).
 - `ffmpeg` (exports write their AAC audio with it; test fixtures use it).
 - A C compiler and `pkg-config` (SQLite is bundled and built from source).
 
@@ -87,12 +88,13 @@ Arch / CachyOS:
 
 ```sh
 sudo pacman -S gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-  gst-plugins-ugly gst-libav gst-editing-services ffmpeg
+  gst-plugins-ugly gst-libav gst-editing-services frei0r-plugins ffmpeg
 sudo pacman -S cmake          # only for transcription builds
 sudo pacman -S cuda           # only for GPU transcription
 ```
 
-Debian / Ubuntu (24.04 or newer; the same list CI uses):
+Debian / Ubuntu package names (the release must ship GStreamer 1.28 or
+newer; Ubuntu 24.04's 1.24 builds but does not work, see #47):
 
 ```sh
 sudo apt install build-essential pkg-config libgstreamer1.0-dev \

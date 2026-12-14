@@ -24,7 +24,7 @@ CachyOS / Arch packages:
 
 ```sh
 sudo pacman -S gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-  gst-plugins-ugly gst-libav gst-editing-services ffmpeg
+  gst-plugins-ugly gst-libav gst-editing-services frei0r-plugins ffmpeg
 sudo pacman -S cmake     # only for transcription builds (compiles whisper.cpp)
 sudo pacman -S cuda      # only for the GPU transcription build
 ```
