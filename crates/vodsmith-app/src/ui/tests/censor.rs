@@ -261,13 +261,29 @@ fn the_lane_bar_selects_the_censor_and_its_ends_change_the_range() {
     crate::ui::censor::select(&ed.harness().ctx.clone(), None);
     ed.frames(3);
     assert!(ed.app().censor_state().box_rect.is_none(), "deselected");
-    let bar = censor_lane::last_markers(&ed.harness().ctx.clone());
-    assert_eq!(bar.len(), 1, "one bar");
-    let r = bar[0].1;
+    // The bar's place once the layout has stopped moving (a click lands
+    // where the last frame drew it).
+    let bar_now = |ed: &mut Editor| {
+        let bar = censor_lane::last_markers(&ed.harness().ctx.clone());
+        assert_eq!(bar.len(), 1, "one bar");
+        bar[0].1
+    };
+    let mut r = bar_now(&mut ed);
+    for _ in 0..20 {
+        ed.frames(1);
+        let next = bar_now(&mut ed);
+        if next == r {
+            break;
+        }
+        r = next;
+    }
     // Clicking the bar puts its box on the preview.
     click(&mut ed, r.center());
     ed.frames(3);
-    assert!(ed.app().censor_state().box_rect.is_some());
+    assert!(
+        ed.app().censor_state().box_rect.is_some(),
+        "the click on the bar at {r:?} selected nothing"
+    );
 
     // Dragging the right end shortens the range: one undo step.
     let before = steps(&ed);
