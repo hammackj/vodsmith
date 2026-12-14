@@ -471,6 +471,12 @@ mod tests {
         thumbnail: Mutex<bool>,
         playlist: Mutex<Option<serde_json::Value>>,
         quota_exceeded: bool,
+        /// The last chunk arrives but its answer is lost (a 503).
+        lose_final_reply: Mutex<bool>,
+        /// Every chunk is answered 308 with nothing confirmed.
+        stuck: Mutex<bool>,
+        /// Bytes of every chunk sent, repeats included.
+        put_bytes: Mutex<usize>,
     }
 
     fn server(size: usize, fails: u32, quota_exceeded: bool) -> (Fake, Arc<Server>) {
@@ -481,6 +487,9 @@ mod tests {
             thumbnail: Mutex::new(false),
             playlist: Mutex::new(None),
             quota_exceeded,
+            lose_final_reply: Mutex::new(false),
+            stuck: Mutex::new(false),
+            put_bytes: Mutex::new(0),
         });
         let st = s.clone();
         let mut base = String::new();
@@ -517,6 +526,9 @@ mod tests {
                     if range.starts_with("bytes */") {
                         // Status query.
                     } else {
+                        if *st.stuck.lock().unwrap() {
+                            return Reply::json(308, "");
+                        }
                         let mut fails = st.fail_next_chunk.lock().unwrap();
                         if *fails > 0 {
                             *fails -= 1;
@@ -525,6 +537,12 @@ mod tests {
                         let from: usize = range[6..range.find('-').unwrap()].parse().unwrap();
                         assert_eq!(from, got.len(), "chunks follow on from what was confirmed");
                         got.extend_from_slice(&req.body);
+                        *st.put_bytes.lock().unwrap() += req.body.len();
+                        let mut lose = st.lose_final_reply.lock().unwrap();
+                        if got.len() == size && *lose {
+                            *lose = false;
+                            return Reply::json(503, r#"{"error":{"message":"lost"}}"#);
+                        }
                     }
                     if got.len() == size {
                         Reply::json(200, r#"{"id":"vid123"}"#)
@@ -684,6 +702,50 @@ mod tests {
         );
         let again = upload_unscheduled(&u, &dir, &AtomicBool::new(false), &mut |_, _| {});
         assert!(again.unwrap_err().to_string().contains("already uploaded"));
+    }
+
+    #[test]
+    fn a_lost_last_answer_is_found_done_by_the_status_query() {
+        let size = 600 * 1024;
+        let (_tmp, dir, files, p) = setup(size);
+        let (fake, srv) = server(size, 0, false);
+        *srv.lose_final_reply.lock().unwrap() = true;
+        let u = uploader(&files, &fake);
+        let opts = UploadOptions::default();
+        let plan = plan(&dir, &p, &opts).unwrap();
+        let done = u
+            .upload(&dir, &plan, &opts, &AtomicBool::new(false), &mut |_, _| {})
+            .unwrap();
+        assert_eq!(done.video_id, "vid123");
+        assert_eq!(*srv.put_bytes.lock().unwrap(), size, "nothing sent twice");
+        assert_eq!(load_state(&dir).video_id.as_deref(), Some("vid123"));
+    }
+
+    #[test]
+    fn answers_that_confirm_nothing_new_give_up_after_the_retries() {
+        let size = 600 * 1024;
+        let (_tmp, dir, files, p) = setup(size);
+        let (fake, srv) = server(size, 0, false);
+        *srv.stuck.lock().unwrap() = true;
+        let opts = UploadOptions::default();
+        let plan = plan(&dir, &p, &opts).unwrap();
+        // On a thread, so a loop that never ends fails the test instead of
+        // hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (d, pl, o) = (dir.clone(), plan.clone(), opts.clone());
+        let u = uploader(&files, &fake);
+        std::thread::spawn(move || {
+            let r = u.upload(&d, &pl, &o, &AtomicBool::new(false), &mut |_, _| {});
+            let _ = tx.send(r);
+        });
+        let e = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the upload gives up")
+            .unwrap_err();
+        assert!(e.to_string().contains("confirmed nothing new"), "{e}");
+        // The first chunk and one try per retry, then it stops.
+        assert_eq!(fake.count(), 1 + 1 + 6, "a session and 7 chunks");
+        assert!(load_state(&dir).session.is_some(), "kept for next time");
     }
 
     #[test]
