@@ -65,6 +65,9 @@ pub fn build_captions(
     words: &[SourceWord],
     range: Option<Range>,
 ) -> Vec<Caption> {
+    // Indexed once for the whole batch rather than scanning every clip per
+    // word; it maps exactly as `Project::map_source_range_covered` does.
+    let index = project.source_index();
     let mut placed: Vec<Placed> = Vec::new();
     for w in words {
         let text = w.text.trim();
@@ -72,7 +75,7 @@ pub fn build_captions(
             continue;
         }
         let (s, e) = (w.start, w.end.max(w.start));
-        let pieces = project.map_source_range_covered(SourceRange {
+        let pieces = index.map_source_range_covered(SourceRange {
             asset: w.asset,
             range: Range::new(Ns(s), Ns(e.max(s + 1))),
         });
@@ -254,7 +257,8 @@ pub fn to_srt(captions: &[Caption]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Clip;
+    use crate::model::{Clip, TrackId};
+    use crate::query::check_invariants;
     use crate::testutil::*;
 
     #[test]
@@ -496,6 +500,313 @@ mod tests {
         let c = build_captions(&p, &[w(1000, 2000, "hello")], None);
         assert_eq!(texts(&c), ["hello"]);
         assert_eq!(c[0].range, Range::new(secs(1), secs(2)));
+    }
+
+    /// `build_captions` as it was before the source index: one full clip
+    /// scan per word through [`Project::map_source_range_covered`]. Kept as
+    /// the reference the indexed version must match exactly.
+    fn build_captions_reference(
+        project: &Project,
+        words: &[SourceWord],
+        range: Option<Range>,
+    ) -> Vec<Caption> {
+        let mut placed: Vec<Placed> = Vec::new();
+        for w in words {
+            let text = w.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let (s, e) = (w.start, w.end.max(w.start));
+            let pieces = project.map_source_range_covered(SourceRange {
+                asset: w.asset,
+                range: Range::new(Ns(s), Ns(e.max(s + 1))),
+            });
+            // Each place the word is shown counts on its own (footage used twice
+            // is captioned twice); pieces either side of a cut that meet on the
+            // timeline are already merged into one.
+            for (tl, covered) in pieces {
+                // Mostly cut out here: drop this piece. (`covered` is source
+                // time, so a sped-up word is not mistaken for a cut one.)
+                if (covered.0 as f64) < 0.5 * ((e - s).max(1) as f64) {
+                    continue;
+                }
+                placed.push(Placed {
+                    asset: w.asset,
+                    src: (s, e),
+                    tl,
+                    tl_per_src: tl.len().0 as f64 / covered.0.max(1) as f64,
+                    text: text.to_string(),
+                });
+            }
+        }
+        placed.sort_by_key(|p| (p.tl.start, p.tl.end));
+
+        if let Some(r) = range {
+            placed.retain(|p| p.tl.start >= r.start && p.tl.start < r.end);
+        }
+        let shift = range.map_or(Ns::ZERO, |r| r.start);
+
+        let mut out: Vec<Caption> = Vec::new();
+        let mut cur: Option<(Range, String, Vec<CaptionWord>)> = None;
+        let mut prev: Option<&Placed> = None;
+        for p in &placed {
+            let tl = Range::new(
+                p.tl.start - shift,
+                range.map_or(p.tl.end, |r| p.tl.end.min(r.end)) - shift,
+            );
+            let starts_new = match (&cur, prev) {
+                (Some((r, text, _)), Some(pr)) => {
+                    let cut = pr.asset != p.asset || {
+                        let src_gap = p.src.0 - pr.src.1;
+                        let tl_gap = p.tl.start.0 - pr.tl.end.0;
+                        let want_gap = (src_gap as f64 * pr.tl_per_src).round() as i64;
+                        (want_gap - tl_gap).abs() > CUT_TOLERANCE
+                    };
+                    cut || text.chars().count() + 1 + p.text.chars().count() > MAX_CHARS
+                        || tl.end - r.start > MAX_DURATION
+                        || tl.start - r.end > MAX_GAP
+                }
+                _ => false,
+            };
+            if starts_new {
+                let (r, text, words) = cur.take().expect("checked above");
+                out.push(Caption {
+                    range: r,
+                    text,
+                    words,
+                });
+            }
+            let word = CaptionWord {
+                range: tl,
+                text: p.text.clone(),
+            };
+            match &mut cur {
+                Some((r, text, words)) => {
+                    r.end = r.end.max(tl.end);
+                    text.push(' ');
+                    text.push_str(&p.text);
+                    words.push(word);
+                }
+                None => cur = Some((tl, p.text.clone(), vec![word])),
+            }
+            prev = Some(p);
+        }
+        if let Some((r, text, words)) = cur {
+            out.push(Caption {
+                range: r,
+                text,
+                words,
+            });
+        }
+        // Captions must not overlap (words from stacked clips could).
+        for i in 1..out.len() {
+            let next_start = out[i].range.start;
+            if out[i - 1].range.end > next_start {
+                let end = next_start.max(out[i - 1].range.start);
+                out[i - 1].range.end = end;
+                out[i - 1].words.retain(|w| w.range.start < end);
+                for w in &mut out[i - 1].words {
+                    w.range.end = w.range.end.min(end);
+                }
+            }
+        }
+        out.retain(|c| c.range.end > c.range.start);
+        out
+    }
+
+    /// A small deterministic generator (xorshift64*), so failures replay.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        /// A number in `lo..hi`.
+        fn range(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + (self.next() % (hi - lo) as u64) as i64
+        }
+
+        fn chance(&mut self, percent: u64) -> bool {
+            self.next() % 100 < percent
+        }
+    }
+
+    /// A random but valid timeline: one to three video tracks plus overlay
+    /// and audio clips (which must be ignored), with gaps, cuts that skip
+    /// source, footage reused from a few fixed takes, retimed clips, and
+    /// clips on different video tracks stacked over each other.
+    fn random_project(rng: &mut Rng) -> Project {
+        use crate::model::{Track, TrackKind};
+        use crate::time::Speed;
+        let mut p = project_with_assets();
+        let mut video = vec![V1];
+        for _ in 0..rng.range(0, 3) {
+            let id = TrackId(p.alloc_id());
+            p.tracks.push(Track {
+                id,
+                kind: TrackKind::Video,
+                name: format!("V{}", video.len() + 1),
+                role: None,
+                muted: false,
+                solo: false,
+                gain: 1.0,
+            });
+            video.push(id);
+        }
+        let speeds = [
+            (1, 1),
+            (1, 1),
+            (1, 1),
+            (2, 1),
+            (1, 2),
+            (3, 2),
+            (4, 1),
+            (1, 4),
+            (5, 4),
+        ];
+        let mut clips = Vec::new();
+        for &track in video.iter().chain([&O1, &A1]) {
+            let mut t = rng.range(0, 60);
+            for _ in 0..rng.range(0, 12) {
+                let (asset, len) = if rng.chance(80) {
+                    (GAME, 60 * 30)
+                } else {
+                    (BROLL, 30 * 30)
+                };
+                let (num, den) = speeds[rng.range(0, speeds.len() as i64) as usize];
+                let speed = Speed::new(num, den).expect("valid speed");
+                let dur = rng.range(3, 240);
+                // Source frames played, rounded up, must fit in the asset.
+                let src_len = (dur * num + den - 1) / den + 1;
+                if src_len >= len {
+                    continue;
+                }
+                // Reuse one of a few takes often, so footage repeats.
+                let source_in = if rng.chance(40) {
+                    [0, 90, 300][rng.range(0, 3) as usize].min(len - src_len)
+                } else {
+                    rng.range(0, len - src_len)
+                };
+                let id = p.alloc_id();
+                clips.push(Clip {
+                    asset,
+                    source_in: frames(source_in),
+                    speed,
+                    ..clip(id, track, frames(t), frames(dur))
+                });
+                t += dur + if rng.chance(50) { 0 } else { rng.range(1, 90) };
+            }
+        }
+        clips.sort_by_key(|c| (c.track, c.timeline_start));
+        p.clips = clips;
+        p
+    }
+
+    /// Words in source time, mostly in order like a transcript, with some
+    /// overlapping, zero-length, reversed, blank and other-asset words.
+    fn random_words(rng: &mut Rng) -> Vec<SourceWord> {
+        let mut out = Vec::new();
+        let mut t = rng.range(0, 2_000);
+        for i in 0..rng.range(0, 200) {
+            let asset = if rng.chance(85) { GAME } else { BROLL };
+            let len = match rng.range(0, 10) {
+                0 => 0,
+                1 => -rng.range(1, 200),
+                _ => rng.range(30, 1_500),
+            };
+            let start = if rng.chance(10) {
+                rng.range(0, 60_000)
+            } else {
+                t
+            };
+            let text = match rng.range(0, 20) {
+                0 => "  ".to_string(),
+                1 => "a-rather-long-word-that-fills-a-line-alone".to_string(),
+                _ => format!(" w{i}"),
+            };
+            out.push(SourceWord {
+                asset,
+                start: start * 1_000_000,
+                end: (start + len) * 1_000_000,
+                text,
+            });
+            t += len.max(0) + rng.range(0, 2_500);
+        }
+        out
+    }
+
+    #[test]
+    fn indexed_captions_match_the_per_word_scan() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut nonempty, mut repeated) = (0, 0);
+        for case in 0..2_000 {
+            let p = random_project(&mut rng);
+            check_invariants(&p).unwrap_or_else(|e| panic!("case {case}: {e}"));
+            let words = random_words(&mut rng);
+            let range = rng.chance(30).then(|| {
+                let a = rng.range(0, 400);
+                Range::new(frames(a), frames(a + rng.range(1, 900)))
+            });
+            let want = build_captions_reference(&p, &words, range);
+            assert_eq!(build_captions(&p, &words, range), want, "case {case}");
+            nonempty += usize::from(!want.is_empty());
+            repeated += usize::from(words.iter().any(|w| {
+                let r = Range::new(Ns(w.start), Ns(w.end.max(w.start + 1)));
+                p.map_source_range(SourceRange {
+                    asset: w.asset,
+                    range: r,
+                })
+                .len()
+                    > 1
+            }));
+        }
+        // The generator must actually produce captions, and words shown in
+        // more than one place, most of the time.
+        assert!(nonempty > 1_000, "only {nonempty} cases had captions");
+        assert!(repeated > 500, "only {repeated} cases repeated a word");
+    }
+
+    /// Prints how long both versions take on 2,000 contiguous ten-second
+    /// clips and 20,000 words. Run with
+    /// `cargo test -p vodsmith-core --release -- --ignored --nocapture caption_timing`.
+    #[test]
+    #[ignore]
+    fn caption_timing() {
+        let mut p = project_with_assets();
+        p.assets[0].duration = secs(20_000);
+        let clips = (0..2_000)
+            .map(|i| Clip {
+                source_in: secs(10 * i),
+                ..clip(100 + i as u64, V1, secs(10 * i), secs(10))
+            })
+            .collect();
+        p.clips = clips;
+        p.next_id = 3_000;
+        check_invariants(&p).expect("valid timeline");
+        let words: Vec<SourceWord> = (0..20_000)
+            .map(|i| w(i * 1_000, i * 1_000 + 400, "word"))
+            .collect();
+        let time = |f: &dyn Fn() -> Vec<Caption>| {
+            let mut best = std::time::Duration::MAX;
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                out = f();
+                best = best.min(t.elapsed());
+            }
+            (best, out)
+        };
+        let (old, want) = time(&|| build_captions_reference(&p, &words, None));
+        let (new, got) = time(&|| build_captions(&p, &words, None));
+        assert_eq!(got, want);
+        println!(
+            "{} captions: per-word scan {old:?}, indexed {new:?}",
+            got.len()
+        );
     }
 
     #[test]

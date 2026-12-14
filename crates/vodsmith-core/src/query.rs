@@ -9,7 +9,7 @@
 //! clips (titles, graphics) are not source footage, so they take no part in
 //! source mapping, and "topmost" means earliest in `project.tracks`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::{
     AssetId, Clip, ClipId, CutId, Project, SourceRange, SuggestedCut, TrackId, TrackKind,
@@ -153,17 +153,38 @@ impl Project {
             })
             .collect();
         pieces.sort_by_key(|(r, _)| r.start);
-        let mut merged: Vec<(Range, Ns)> = Vec::with_capacity(pieces.len());
-        for (r, covered) in pieces {
-            match merged.last_mut() {
-                Some((last, total)) if r.start <= last.end => {
-                    last.end = last.end.max(r.end);
-                    *total += covered;
-                }
-                _ => merged.push((r, covered)),
+        merge_covered(pieces)
+    }
+
+    /// An index of the video clips by asset and source time, for mapping many
+    /// source ranges (a transcript's words, say) without rescanning every
+    /// clip for each one. It borrows the project, so it cannot go stale.
+    pub fn source_index(&self) -> SourceIndex<'_> {
+        let mut by_asset: HashMap<AssetId, Vec<(Range, usize, &Clip)>> = HashMap::new();
+        let video: HashSet<TrackId> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .map(|t| t.id)
+            .collect();
+        for (i, c) in self.clips.iter().enumerate() {
+            if video.contains(&c.track) {
+                by_asset
+                    .entry(c.asset)
+                    .or_default()
+                    .push((c.source_range().range, i, c));
             }
         }
-        merged
+        let by_asset = by_asset
+            .into_iter()
+            .map(|(asset, mut clips)| {
+                clips.sort_by_key(|(r, i, _)| (r.start, *i));
+                let mut max_end = vec![Ns::ZERO; clips.len()];
+                fill_max_end(&clips, &mut max_end, 0, clips.len());
+                (asset, AssetClips { clips, max_end })
+            })
+            .collect();
+        SourceIndex { by_asset }
     }
 
     // ----- suggested cuts (decision Q10: anchored in source time) -----
@@ -212,6 +233,95 @@ impl Project {
             .filter(|c| c.confidence >= min)
             .map(|c| c.id)
             .collect()
+    }
+}
+
+/// Merges timeline pieces sorted by start: touching or overlapping pieces
+/// become one, and their source coverage adds up.
+fn merge_covered(pieces: Vec<(Range, Ns)>) -> Vec<(Range, Ns)> {
+    let mut merged: Vec<(Range, Ns)> = Vec::with_capacity(pieces.len());
+    for (r, covered) in pieces {
+        match merged.last_mut() {
+            Some((last, total)) if r.start <= last.end => {
+                last.end = last.end.max(r.end);
+                *total += covered;
+            }
+            _ => merged.push((r, covered)),
+        }
+    }
+    merged
+}
+
+/// The video clips of a project indexed by asset and source time; see
+/// [`Project::source_index`].
+pub struct SourceIndex<'a> {
+    by_asset: HashMap<AssetId, AssetClips<'a>>,
+}
+
+/// One asset's video clips as an implicit interval tree: `clips` is sorted
+/// by source start, the node for `lo..hi` is its middle element with the
+/// halves either side as children, and `max_end[mid]` is the latest source
+/// end in that node's subtree.
+struct AssetClips<'a> {
+    /// Source range, position in `project.clips`, and the clip.
+    clips: Vec<(Range, usize, &'a Clip)>,
+    max_end: Vec<Ns>,
+}
+
+/// Fills `max_end` for the subtree over `lo..hi` and returns its maximum.
+fn fill_max_end(clips: &[(Range, usize, &Clip)], max_end: &mut [Ns], lo: usize, hi: usize) -> Ns {
+    if lo >= hi {
+        return Ns(i64::MIN);
+    }
+    let mid = lo + (hi - lo) / 2;
+    let left = fill_max_end(clips, max_end, lo, mid);
+    let right = fill_max_end(clips, max_end, mid + 1, hi);
+    max_end[mid] = clips[mid].0.end.max(left).max(right);
+    max_end[mid]
+}
+
+impl AssetClips<'_> {
+    /// Pushes every clip in `lo..hi` whose source range may overlap `r`.
+    /// Subtrees that end at or before `r.start`, and clips that start at or
+    /// after `r.end`, are skipped; the caller still intersects.
+    fn overlapping(&self, r: Range, lo: usize, hi: usize, out: &mut Vec<usize>) {
+        if lo >= hi {
+            return;
+        }
+        let mid = lo + (hi - lo) / 2;
+        if self.max_end[mid] <= r.start {
+            return;
+        }
+        self.overlapping(r, lo, mid, out);
+        if self.clips[mid].0.start < r.end {
+            out.push(mid);
+            self.overlapping(r, mid + 1, hi, out);
+        }
+    }
+}
+
+impl SourceIndex<'_> {
+    /// The same as [`Project::map_source_range_covered`], in time
+    /// logarithmic in the asset's clip count plus the clips that overlap.
+    pub fn map_source_range_covered(&self, source: SourceRange) -> Vec<(Range, Ns)> {
+        let Some(asset) = self.by_asset.get(&source.asset) else {
+            return Vec::new();
+        };
+        let mut hits = Vec::new();
+        asset.overlapping(source.range, 0, asset.clips.len(), &mut hits);
+        // Visit the clips in project order, as the full scan does, so the
+        // stable sort below sees the pieces in the same order.
+        hits.sort_unstable_by_key(|&h| asset.clips[h].1);
+        let mut pieces: Vec<(Range, Ns)> = hits
+            .into_iter()
+            .filter_map(|h| {
+                let (range, _, c) = asset.clips[h];
+                let shown = range.intersect(source.range)?;
+                Some((c.source_span_to_timeline(shown), shown.len()))
+            })
+            .collect();
+        pieces.sort_by_key(|(r, _)| r.start);
+        merge_covered(pieces)
     }
 }
 
