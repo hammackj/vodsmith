@@ -67,7 +67,7 @@ jobs:
             VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
             XDG_CACHE_HOME="$T/cache" VODSMITH_REQUIRE_FIXTURES=1
           set -o pipefail
-          cargo test --workspace --locked -- --show-output \
+          cargo test --workspace --locked --no-fail-fast -- --show-output \
             --skip player_seek_play_step --skip player_scrub_shows_15_frames_per_second \
             2>&1 | tee "$RUNNER_TEMP/tests.log"
 
@@ -136,7 +136,7 @@ jobs:
             VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
             XDG_CACHE_HOME="$T/cache" VODSMITH_REQUIRE_FIXTURES=1
           set -o pipefail
-          cargo test -p vodsmith-media -p vodsmith-api -p vodsmith-app --locked --features "$FEATURES" -- --show-output \
+          cargo test -p vodsmith-media -p vodsmith-api -p vodsmith-app --locked --no-fail-fast --features "$FEATURES" -- --show-output \
             2>&1 | tee "$RUNNER_TEMP/tests.log"
 
       - name: Skipped tests
