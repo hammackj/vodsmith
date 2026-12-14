@@ -124,6 +124,13 @@ jobs:
             fi
           done
           "$inspect" --version | head -1
+          # The cuda image links the NVIDIA driver's libcuda, which this
+          # runner lacks: the toolkit's stub stands in for it.
+          if [[ "$VODSMITH_FLAVOR" == cuda ]]; then
+            mkdir -p "$RUNNER_TEMP/stub"
+            ln -sf "$CUDA_PATH/lib64/stubs/libcuda.so" "$RUNNER_TEMP/stub/libcuda.so.1"
+            export LD_LIBRARY_PATH="$RUNNER_TEMP/stub:$LD_LIBRARY_PATH"
+          fi
           squashfs-root/usr/bin/vodsmith --version
           rm -rf squashfs-root
           exit $missing
