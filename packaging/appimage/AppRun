@@ -3,16 +3,27 @@
 # programs (ffmpeg, ffprobe, gst-launch-1.0) at the copies inside the image.
 here="$(dirname "$(readlink -f "$0")")"
 
-export PATH="$here/usr/bin:$PATH"
-export GST_PLUGIN_SYSTEM_PATH_1_0="$here/usr/lib/gstreamer-1.0"
-export GST_PLUGIN_SCANNER_1_0="$here/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+# GStreamer rescans its plugins (about 2 s) whenever their path changes, and
+# the image is mounted somewhere new on every start. A link with a name
+# fixed for this image gives them a path that stays the same between starts.
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/vodsmith"
+mkdir -p "$cache"
+root="$here"
+if [ -n "$APPIMAGE" ] && key="$(stat -c %s-%Y "$APPIMAGE" 2>/dev/null)"; then
+  link="$cache/appimage-$key"
+  ln -sfn "$here" "$link" && root="$link"
+  # Links and registries left by older images.
+  find "$cache" -maxdepth 1 -name 'appimage-*' ! -name "appimage-$key*" -mtime +7 -delete 2>/dev/null
+fi
+
+export PATH="$root/usr/bin:$PATH"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$root/usr/lib/gstreamer-1.0"
+export GST_PLUGIN_SCANNER_1_0="$root/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
 # The host's own plugins are built for its GStreamer, not this one.
 unset GST_PLUGIN_PATH_1_0 GST_PLUGIN_PATH GST_PLUGIN_SYSTEM_PATH
 # A registry of its own: the host's lists the host's plugins.
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/vodsmith"
-mkdir -p "$cache"
-export GST_REGISTRY_1_0="$cache/gst-registry-appimage.bin"
-export FREI0R_PATH="$here/usr/lib/frei0r-1"
+export GST_REGISTRY_1_0="$cache/appimage-${key:-registry}.bin"
+export FREI0R_PATH="$root/usr/lib/frei0r-1"
 export VODSMITH_APPDIR="$here"
 # The bundled libva looks for drivers where Ubuntu keeps them; add the
 # other distributions' places.
