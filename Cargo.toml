@@ -8,9 +8,10 @@ edition = "2024"
 license = "MIT"
 authors = ["Jacob Hammack <jacob.hammack@hammackj.com>"]
 repository = "https://github.com/hammackj/vodsmith"
-homepage = "https://github.com/hammackj/vodsmith"
-readme = "README.md"
 publish = false
+# The oldest Rust that builds the locked dependencies (kstring, through
+# gstreamer, needs 1.96); CI checks the workspace with it.
+rust-version = "1.96"
 
 [workspace.dependencies]
 vodsmith-core = { path = "crates/vodsmith-core" }
@@ -37,7 +38,6 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25", features = ["v1_20"] }
-gst-audio = { package = "gstreamer-audio", version = "0.25" }
 gst-controller = { package = "gstreamer-controller", version = "0.25" }
 gst-pbutils = { package = "gstreamer-pbutils", version = "0.25", features = ["v1_20"] }
 ges = { package = "gstreamer-editing-services", version = "0.25", features = ["v1_24"] }

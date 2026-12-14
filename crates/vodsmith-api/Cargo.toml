@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
+rust-version.workspace = true
 description = "Local HTTP and MCP server that lets agents edit a live VODsmith project"
 publish.workspace = true
 
