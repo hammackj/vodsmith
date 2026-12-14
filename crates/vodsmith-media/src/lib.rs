@@ -118,5 +118,10 @@ pub(crate) fn real_test_file(var: &str) -> std::path::PathBuf {
 #[cfg(test)]
 pub(crate) fn testsupport_fixture_dir() -> Option<std::path::PathBuf> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
-    dir.join("a.mov").is_file().then_some(dir)
+    if dir.join("a.mov").is_file() {
+        Some(dir)
+    } else {
+        testsupport::missing_fixture(&dir.join("a.mov"));
+        None
+    }
 }

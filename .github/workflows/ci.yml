@@ -50,11 +50,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # Tests that need the synthetic clips from scripts/gen-fixtures.sh,
-      # an NVENC encoder or Krita print "skipping: ..." and pass without
-      # them. Fixtures are not generated here yet: a few engine playback
-      # tests (player_scrub*, player_seek*) are timing-sensitive and flaky
-      # on shared runners.
+      # The synthetic clips media tests play, cut and render. With
+      # VODSMITH_REQUIRE_FIXTURES set, a test that cannot find one fails
+      # instead of skipping and passing.
+      - name: Generate test fixtures
+        run: scripts/gen-fixtures.sh
+
+      # Two engine playback tests count frames against the wall clock and
+      # are flaky on shared runners: they run in the next step instead.
       - name: Tests
         run: |
           T=$(mktemp -d)
@@ -62,8 +65,83 @@ jobs:
           chmod 700 "$T/run"
           export XDG_CONFIG_HOME="$T/cfg" VODSMITH_CONFIG_DIR="$T/cl" \
             VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
-            XDG_CACHE_HOME="$T/cache"
-          cargo test --workspace --locked
+            XDG_CACHE_HOME="$T/cache" VODSMITH_REQUIRE_FIXTURES=1
+          set -o pipefail
+          cargo test --workspace --locked -- --show-output \
+            --skip player_seek_play_step --skip player_scrub_shows_15_frames_per_second \
+            2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      # Tests that need hardware or programs this runner lacks (NVENC,
+      # Krita, a whisper model, ...) still skip; list them so a skip is
+      # never mistaken for a pass.
+      - name: Skipped tests
+        if: always()
+        run: scripts/ci-skips.sh "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Timing-sensitive playback tests (not required)
+        continue-on-error: true
+        run: |
+          T=$(mktemp -d)
+          mkdir -p "$T/cfg" "$T/cl" "$T/lib" "$T/run" "$T/cache"
+          chmod 700 "$T/run"
+          export XDG_CONFIG_HOME="$T/cfg" VODSMITH_CONFIG_DIR="$T/cl" \
+            VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
+            XDG_CACHE_HOME="$T/cache" VODSMITH_REQUIRE_FIXTURES=1
+          cargo test -p vodsmith-engine --test fixtures --locked -- \
+            player_seek_play_step player_scrub_shows_15_frames_per_second
+
+  features:
+    name: optional features (transcribe, nox, eq-logs)
+    runs-on: ubuntu-24.04
+    env:
+      FEATURES: vodsmith-app/transcribe,vodsmith-app/nox,vodsmith-app/eq-logs
+    steps:
+      - uses: actions/checkout@v4
+
+      # cmake, a C++ compiler and libclang build whisper.cpp (transcribe).
+      # The CUDA variant needs the CUDA toolkit and is not built here.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake clang libclang-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libges-1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav frei0r-plugins ffmpeg \
+            libxkbcommon-dev libwayland-dev libfontconfig-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: features
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked --features "$FEATURES" -- -D warnings
+
+      - name: Generate test fixtures
+        run: scripts/gen-fixtures.sh
+
+      # The features' own tests and those that change with them; the rest
+      # already ran in the default job.
+      - name: Tests
+        run: |
+          T=$(mktemp -d)
+          mkdir -p "$T/cfg" "$T/cl" "$T/lib" "$T/run" "$T/cache"
+          chmod 700 "$T/run"
+          export XDG_CONFIG_HOME="$T/cfg" VODSMITH_CONFIG_DIR="$T/cl" \
+            VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
+            XDG_CACHE_HOME="$T/cache" VODSMITH_REQUIRE_FIXTURES=1
+          set -o pipefail
+          cargo test -p vodsmith-media -p vodsmith-api -p vodsmith-app --locked --features "$FEATURES" -- --show-output \
+            2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Skipped tests
+        if: always()
+        run: scripts/ci-skips.sh "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
 
   msrv:
     name: Rust 1.96 (minimum)

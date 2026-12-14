@@ -9,13 +9,36 @@ use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 
 /// Directory holding generated fixtures: `$VODSMITH_FIXTURES` or
-/// `<workspace>/target/fixtures`. `None` when the directory does not exist.
+/// `<workspace>/target/fixtures`. `None` when the directory does not exist,
+/// unless fixtures are required (see [`fixtures_required`]), when it panics.
 pub fn fixtures_dir() -> Option<PathBuf> {
     let dir = match std::env::var_os("VODSMITH_FIXTURES") {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures"),
     };
-    dir.is_dir().then_some(dir)
+    if dir.is_dir() {
+        Some(dir)
+    } else {
+        missing_fixture(&dir);
+        None
+    }
+}
+
+/// Whether `VODSMITH_REQUIRE_FIXTURES` is set (to anything but `0`): CI sets
+/// it after generating the fixtures, so a test that would skip for want of
+/// one fails instead of passing without having run.
+pub fn fixtures_required() -> bool {
+    std::env::var_os("VODSMITH_REQUIRE_FIXTURES").is_some_and(|v| v != "0")
+}
+
+/// Panics about the missing fixture `path` when fixtures are required;
+/// otherwise does nothing, and the caller skips its test.
+pub fn missing_fixture(path: &std::path::Path) {
+    assert!(
+        !fixtures_required(),
+        "VODSMITH_REQUIRE_FIXTURES is set but {} is missing (run scripts/gen-fixtures.sh)",
+        path.display()
+    );
 }
 
 /// Evaluates to the fixtures directory, or prints a skip message and returns

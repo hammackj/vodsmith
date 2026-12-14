@@ -126,6 +126,7 @@ pub fn fixture(name: &str) -> Option<PathBuf> {
     if p.exists() {
         Some(p.canonicalize().expect("fixture path"))
     } else {
+        vodsmith_media::testsupport::missing_fixture(&p);
         eprintln!("skipping: fixture {} is missing", p.display());
         None
     }
