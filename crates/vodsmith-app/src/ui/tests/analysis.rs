@@ -367,7 +367,16 @@ fn silence_and_activity_run_before_the_proxy_is_built() {
         .iter()
         .any(|s| s.kind == JobKind::Proxy && !s.state.is_finished());
     click_run(&mut ed, 2);
-    if building {
+    // The proxy can finish between the look above and the click; only a
+    // run asked for while it is still building waits for it.
+    let still_building = ed
+        .app()
+        .jobs_for_test()
+        .unwrap()
+        .statuses()
+        .iter()
+        .any(|s| s.kind == JobKind::Proxy && !s.state.is_finished());
+    if building && still_building {
         assert!(ed.has_label("waiting for proxy"));
     }
     click_run(&mut ed, 1);
