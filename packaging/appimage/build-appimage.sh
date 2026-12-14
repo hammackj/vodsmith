@@ -4,7 +4,9 @@
 # need. Run on Ubuntu 24.04 (its glibc is the oldest the AppImage runs on).
 #
 # usage: build-appimage.sh GST_PREFIX OUT_DIR
-# Env: VODSMITH_FEATURES (default: transcribe,nox,eq-logs)
+# Env: VODSMITH_FLAVOR: "cpu" (default) or "cuda". The cuda image
+#      transcribes on the GPU and needs the host's CUDA 13 runtime
+#      (libcudart, libcublas), which it does not carry.
 #      TOOLS_DIR (default: a temporary folder) where linuxdeploy and
 #      appimagetool are downloaded.
 set -euo pipefail
@@ -13,20 +15,27 @@ gst="$1"
 out="$2"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-features="${VODSMITH_FEATURES:-transcribe,nox,eq-logs}"
+flavor="${VODSMITH_FLAVOR:-cpu}"
+case "$flavor" in
+  cpu) features=transcribe,nox,eq-logs suffix= ;;
+  cuda) features=transcribe-cuda,nox,eq-logs suffix=-cuda ;;
+  *) echo "unknown flavor $flavor" >&2; exit 2 ;;
+esac
 tools="${TOOLS_DIR:-$(mktemp -d)}"
 version="$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
   python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "vodsmith-app"))')"
-name="VODsmith-$version-x86_64.AppImage"
+name="VODsmith-$version-x86_64$suffix.AppImage"
 # AppImageUpdate and the app's own updater look for the newest release's
-# .zsync and AppImage by this pattern.
-update_info="gh-releases-zsync|hammackj|vodsmith|latest|VODsmith-*-x86_64.AppImage.zsync"
+# .zsync and AppImage of the same flavor by this pattern.
+update_info="gh-releases-zsync|hammackj|vodsmith|latest|VODsmith-*-x86_64$suffix.AppImage.zsync"
 
 export PKG_CONFIG_PATH="$gst/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LD_LIBRARY_PATH="$gst/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # whisper.cpp: the generic x86-64 build (AVX2), not one tuned to the CPU
 # that happens to build it.
 export GGML_NATIVE=OFF
+# The cuda image: kernels for Turing to Blackwell (RTX 20 to 50 series).
+[[ "$flavor" == cuda ]] && export CMAKE_CUDA_ARCHITECTURES="${CMAKE_CUDA_ARCHITECTURES:-75;86;89;120}"
 
 cargo build --release --locked -p vodsmith-app --features "$features" \
   --manifest-path "$root/Cargo.toml"
@@ -60,7 +69,10 @@ cp "$here/vodsmith.appdata.xml" "$app/usr/share/metainfo/"
   -d "$here/vodsmith.desktop" \
   -i "$root/crates/vodsmith-app/assets/icon/vodsmith.svg" \
   -i "$root/crates/vodsmith-app/assets/icon/vodsmith-256.png" \
-  --custom-apprun "$here/AppRun"
+  --custom-apprun "$here/AppRun" \
+  --exclude-library 'libcuda.so*' --exclude-library 'libcudart.so*' \
+  --exclude-library 'libcublas.so*' --exclude-library 'libcublasLt.so*' \
+  --exclude-library 'libnvidia-*' 
 
 mkdir -p "$out"
 (cd "$out" && ARCH=x86_64 "$tools/appimagetool" --no-appstream -u "$update_info" "$app" "$name")
