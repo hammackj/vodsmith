@@ -2,10 +2,12 @@
 //! dialog, the render queue and `vodsmith render` all go through here, so a
 //! video gets the same companions however it was rendered.
 //!
-//! [`begin`] checks the request and the media, starts the render and writes
-//! the captions; [`Begun::finish`] waits for it, moves the series counter on
-//! and writes the chapters and description beside the video. A whole outro
-//! also becomes the outro's current render, the file its videos use.
+//! [`begin`] checks the request and the media, starts the render and builds
+//! the captions; [`Begun::finish`] waits for it and, if it worked, moves the
+//! series counter on and writes the captions, chapters and description
+//! beside the video (a failed or cancelled render leaves the previous ones).
+//! A whole outro also becomes the outro's current render, the file its videos
+//! use.
 //! Problems with a companion are warnings, never a reason to fail the export.
 
 use std::path::PathBuf;
@@ -19,7 +21,7 @@ use vodsmith_core::model::Project;
 use vodsmith_core::time::Range;
 use vodsmith_engine::{EngineError, RenderJob, RenderResult};
 
-use crate::export::{self, CaptionsOut, ExportRequest};
+use crate::export::{self, CaptionsOut, ExportRequest, PendingCaptions};
 use crate::text_outputs::{self, TextOutputs};
 
 /// A render that was started, with what was written before it.
@@ -29,7 +31,8 @@ pub struct Begun {
     pub started: Instant,
     /// Whether loudness normalisation runs (the remux step takes longer).
     pub normalize: bool,
-    pub captions: Option<CaptionsOut>,
+    /// Built at the start, written beside the video when it succeeds.
+    captions: Option<PendingCaptions>,
     /// The project's metadata warnings and anything not written.
     pub warnings: Vec<String>,
     project: Arc<Project>,
@@ -87,7 +90,7 @@ pub struct Finished {
 }
 
 /// Checks `req` against `project` (a snapshot: later edits do not reach the
-/// render), starts the render and writes the captions.
+/// render), starts the render and builds the captions.
 pub fn begin(project: Arc<Project>, paths: &ProjectPaths, req: &ExportRequest) -> Result<Begun> {
     let mut warnings: Vec<String> = export::metadata_warnings(&project)
         .into_iter()
@@ -96,7 +99,7 @@ pub fn begin(project: Arc<Project>, paths: &ProjectPaths, req: &ExportRequest) -
     let job = export::start(project.clone(), paths, req)?;
     // The video's Nox card moves to Processing.
     vodsmith_api::hooks::stage(paths.root(), vodsmith_api::hooks::Stage::Processing);
-    let captions = match export::write_captions(&project, paths, req) {
+    let captions = match export::prepare_captions(&project, paths, req) {
         Ok(c) => c,
         Err(e) => {
             warnings.push(format!("captions not written: {e:#}"));
@@ -137,7 +140,14 @@ impl Begun {
         let result = job.wait();
         let mut text = None;
         let mut outro = None;
+        let mut written_captions = None;
         if let Ok(r) = &result {
+            if let Some(c) = captions {
+                match c.write() {
+                    Ok(c) => written_captions = Some(c),
+                    Err(e) => warnings.push(format!("captions not saved: {e:#}")),
+                }
+            }
             if range.is_none() && vodsmith_media::outro::is_outro_project(&project_dir) {
                 outro = Some(update_outro(project_dir.clone(), r.output.clone()));
             }
@@ -160,7 +170,7 @@ impl Begun {
             result,
             text,
             warnings,
-            captions,
+            captions: written_captions,
             out,
             started,
             outro,

@@ -226,8 +226,11 @@ pub fn run(args: RenderArgs, common: &Common) -> Result<()> {
     let result = finished
         .result
         .with_context(|| format!("render to {} failed", out.display()))?;
-    // The ones from after the render (chapters) were not printed yet.
-    for w in warnings.iter().filter(|w| w.starts_with("chapters")) {
+    // The ones from after the render (captions, chapters) were not printed yet.
+    for w in warnings
+        .iter()
+        .filter(|w| w.starts_with("chapters") || w.starts_with("captions not saved"))
+    {
         eprintln!("warning: {w}");
     }
 
