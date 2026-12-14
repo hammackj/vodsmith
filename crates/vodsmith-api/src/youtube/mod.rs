@@ -55,6 +55,12 @@ pub enum YtError {
         needed: u32,
         resets: String,
     },
+    /// Today's `videos.insert` calls are used up (counted by VODsmith, or
+    /// YouTube said `quotaExceeded` to one).
+    #[error(
+        "no YouTube uploads left today: all {limit} video inserts are used; they reset at {resets}"
+    )]
+    UploadQuota { limit: u32, resets: String },
     #[error("the upload was cancelled; it carries on from where it stopped next time")]
     Cancelled,
     /// YouTube forgot the unfinished upload's session (a week old, or
@@ -85,7 +91,7 @@ impl YtError {
     /// Today's quota cannot take it (counted by VODsmith, or YouTube said
     /// `quotaExceeded`): it can go up after the reset.
     pub fn is_quota(&self) -> bool {
-        matches!(self, YtError::Quota { .. })
+        matches!(self, YtError::Quota { .. } | YtError::UploadQuota { .. })
     }
 
     pub fn reason(&self) -> Option<&str> {

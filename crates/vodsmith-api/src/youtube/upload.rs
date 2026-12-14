@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use vodsmith_core::io::ProjectPaths;
 use vodsmith_core::model::Project;
 
-use super::quota::{PLAYLIST_COST, THUMBNAIL_COST, UPLOAD_COST};
+use super::quota::{PLAYLIST_COST, THUMBNAIL_COST};
 use super::{YtError, now};
 
 mod uploader;
@@ -99,7 +99,8 @@ pub struct Plan {
     pub thumbnail: Option<PathBuf>,
     /// The playlist (id) the video is added to: its series'.
     pub playlist: Option<String>,
-    /// Units this takes.
+    /// Units this takes (its thumbnail and playlist entry), besides one
+    /// `videos.insert` call from that allowance.
     pub cost: u32,
     /// The video id when the project went up already.
     pub uploaded_as: Option<String>,
@@ -385,13 +386,11 @@ pub fn plan(dir: &Path, project: &Project, opts: &UploadOptions) -> Result<Plan,
     });
     let playlist = vodsmith_media::library::playlist_for(dir, m);
     Ok(Plan {
-        cost: UPLOAD_COST
-            + if thumbnail.is_some() {
-                THUMBNAIL_COST
-            } else {
-                0
-            }
-            + if playlist.is_some() { PLAYLIST_COST } else { 0 },
+        cost: if thumbnail.is_some() {
+            THUMBNAIL_COST
+        } else {
+            0
+        } + if playlist.is_some() { PLAYLIST_COST } else { 0 },
         playlist,
         video,
         size,
@@ -625,7 +624,7 @@ mod tests {
         );
         assert!(plan.publish_at.as_deref().unwrap().ends_with('Z'));
         assert!(plan.thumbnail.unwrap().ends_with("soh-04.jpg"));
-        assert_eq!(plan.cost, 1_650);
+        assert_eq!(plan.cost, 50);
         // A release in the past: no publish time, the asked privacy.
         p.metadata.release_date = Some("2001-01-01".into());
         let opts = UploadOptions {
@@ -636,7 +635,7 @@ mod tests {
         let plan = super::plan(&dir, &p, &opts).unwrap();
         assert_eq!(
             (plan.privacy, plan.publish_at, plan.cost),
-            (Privacy::Unlisted, None, 1_600)
+            (Privacy::Unlisted, None, 0)
         );
         p.metadata.title = "a <b> title".into();
         assert!(super::plan(&dir, &p, &opts).is_err());
@@ -705,9 +704,9 @@ mod tests {
         assert_eq!(meta["status"]["selfDeclaredMadeForKids"], false);
         assert!(*srv.thumbnail.lock().unwrap());
         assert_eq!(seen.last(), Some(&(size as u64, size as u64)));
-        // 1,600 + 50 units today.
+        // One insert call and 50 units today.
         let s = quota::Ledger::load(&files.quota).status(now());
-        assert_eq!(s.used, 1_650);
+        assert_eq!((s.inserts, s.used), (1, 50));
         let state = load_state(&dir);
         assert_eq!(state.video_id.as_deref(), Some("vid123"));
         assert_eq!(state.session, None);
@@ -738,7 +737,11 @@ mod tests {
         assert_eq!(body["snippet"]["resourceId"]["kind"], "youtube#video");
         assert_eq!(load_state(&dir).playlists, vec!["PLsoh".to_string()]);
         let s = quota::Ledger::load(&files.quota).status(now());
-        assert_eq!(s.used, 1_700, "upload, thumbnail and playlist");
+        assert_eq!(
+            (s.inserts, s.used),
+            (1, 100),
+            "upload, thumbnail and playlist"
+        );
     }
 
     #[test]
@@ -833,7 +836,8 @@ mod tests {
             .unwrap();
         assert_eq!(done.video_id, "vid123");
         assert_eq!(srv.received.lock().unwrap().len(), size);
-        assert_eq!(quota::Ledger::load(&files.quota).status(now()).used, 1_650);
+        let s = quota::Ledger::load(&files.quota).status(now());
+        assert_eq!((s.inserts, s.used), (1, 50));
     }
 
     /// Starts an upload and cancels it after the first chunk: a saved,
@@ -979,9 +983,10 @@ mod tests {
             .upload(&dir, &plan, &again, &AtomicBool::new(false), &mut |_, _| {})
             .unwrap();
         assert_eq!(done.video_id, "vid123");
+        let s = quota::Ledger::load(&files.quota).status(now());
         assert_eq!(
-            quota::Ledger::load(&files.quota).status(now()).used,
-            1_600 + 1_650,
+            (s.inserts, s.used),
+            (2, 50),
             "two sessions charged, one thumbnail"
         );
 
@@ -1078,12 +1083,12 @@ mod tests {
         let opts = UploadOptions::default();
         let plan = plan(&dir, &p, &opts).unwrap();
         let r = u.upload(&dir, &plan, &opts, &AtomicBool::new(false), &mut |_, _| {});
-        assert!(matches!(r, Err(YtError::Quota { .. })), "{r:?}");
+        assert!(matches!(r, Err(YtError::UploadQuota { .. })), "{r:?}");
         let l = quota::Ledger::load(&files.quota);
-        assert!(l.exhausted);
+        assert!(l.inserts_exhausted && !l.exhausted, "{l:?}");
         let calls = fake.count();
         let r = u.upload(&dir, &plan, &opts, &AtomicBool::new(false), &mut |_, _| {});
-        assert!(matches!(r, Err(YtError::Quota { .. })));
+        assert!(matches!(r, Err(YtError::UploadQuota { .. })));
         assert_eq!(fake.count(), calls, "nothing was sent");
     }
 
@@ -1123,5 +1128,74 @@ mod tests {
         let t = crate::youtube::oauth::load_token(&files.token).unwrap();
         assert_eq!(t.channel_title, None);
         assert_eq!(t.refresh_token, "rt");
+    }
+
+    /// Uploads the project again with a new session each time (each one a
+    /// `videos.insert`), the fake server forgetting the last one's bytes.
+    fn upload_again(
+        u: &Uploader,
+        dir: &Path,
+        p: &Project,
+        srv: &Server,
+        opts: &UploadOptions,
+    ) -> Result<Uploaded, YtError> {
+        srv.received.lock().unwrap().clear();
+        let opts = UploadOptions {
+            again: true,
+            ..opts.clone()
+        };
+        let plan = plan(dir, p, &opts).unwrap();
+        u.upload(dir, &plan, &opts, &AtomicBool::new(false), &mut |_, _| {})
+    }
+
+    /// Writes today's ledger as `fields`.
+    fn ledger_today(files: &Files, fields: serde_json::Value) {
+        let mut v = fields;
+        v["day"] = json!(quota::pacific_day(now()).to_string());
+        std::fs::write(&files.quota, v.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_seventh_upload_fits_a_fresh_day() {
+        let (_tmp, dir, files, p) = setup(1024);
+        let (fake, srv) = server(1024, 0, false);
+        let u = uploader(&files, &fake);
+        let opts = UploadOptions::default();
+        for n in 1..=7 {
+            let r = upload_again(&u, &dir, &p, &srv, &opts);
+            assert!(r.is_ok(), "upload {n}: {r:?}");
+        }
+        let s = quota::Ledger::load(&files.quota).status(now());
+        assert_eq!(s.used, 7 * quota::THUMBNAIL_COST, "thumbnails only");
+        assert!(s.uploads_left > 0, "{s:?}");
+    }
+
+    #[test]
+    fn video_inserts_and_units_run_out_independently() {
+        let (_tmp, dir, files, p) = setup(1024);
+        let (fake, srv) = server(1024, 0, false);
+        let u = uploader(&files, &fake);
+        let opts = UploadOptions::default();
+        // Every insert used, units to spare: no upload, nothing sent.
+        ledger_today(&files, json!({"inserts": 100}));
+        let r = upload_again(&u, &dir, &p, &srv, &opts);
+        assert!(r.as_ref().is_err_and(YtError::is_quota), "{r:?}");
+        assert_eq!(fake.count(), 0, "nothing was sent");
+        let s = quota::Ledger::load(&files.quota).status(now());
+        assert_eq!((s.uploads_left, s.remaining), (0, quota::DAILY_LIMIT));
+        // Every unit used, inserts to spare: an upload without a thumbnail
+        // still goes up; one with a thumbnail waits for the units.
+        ledger_today(&files, json!({"used": 10_000}));
+        let r = upload_again(&u, &dir, &p, &srv, &opts);
+        assert!(r.as_ref().is_err_and(YtError::is_quota), "{r:?}");
+        let bare = UploadOptions {
+            no_thumbnail: true,
+            ..UploadOptions::default()
+        };
+        let r = upload_again(&u, &dir, &p, &srv, &bare);
+        assert!(r.is_ok(), "{r:?}");
+        let l: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&files.quota).unwrap()).unwrap();
+        assert_eq!((&l["used"], &l["inserts"]), (&json!(10_000), &json!(1)));
     }
 }

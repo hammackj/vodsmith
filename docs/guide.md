@@ -820,11 +820,18 @@ signed in with `vodsmith youtube connect`.
   (`vodsmith youtube upload -p DIR`, `--dry-run` first). Until the Google
   project passes YouTube's API audit, API uploads are private.
 - **Waiting for quota**: the window shows how many uploads today's quota
-  still takes (10,000 units a day, about 1,650 an upload with its thumbnail;
-  it resets at midnight Pacific). An upload it cannot take is held, not
-  failed: its row says *waiting for quota* with the time it starts, and it
-  uploads by itself a couple of minutes after the reset, in the order held,
-  also when the editor was closed and opened again in between (the list is in
+  still takes. Google gives a project two daily allowances: 100 video
+  inserts, one per upload, and 10,000 units shared by every other call
+  (a thumbnail or a playlist entry takes 50 each, a lookup 1). Both reset
+  at midnight Pacific, and each runs out on its own: an upload waits when no
+  insert is left, or not enough units for its thumbnail and playlist entry.
+  With the defaults that is 100 uploads with thumbnails a day. When Google
+  gave your project other limits, tell VODsmith with `vodsmith youtube
+  quota --insert-limit N` and `--limit N` (`--inserts N` and `--used N`
+  correct today's counts). An upload it cannot take is held, not failed:
+  its row says *waiting for quota* with the time it starts, and it uploads
+  by itself a couple of minutes after the reset, in the order held, also
+  when the editor was closed and opened again in between (the list is in
   `~/.config/vodsmith/youtube-held.json`). **Upload after reset** holds one
   when the quota is already short; **Don't upload** lets go of it. The top
   bar shows *YouTube: N waiting for quota* meanwhile. YouTube answering

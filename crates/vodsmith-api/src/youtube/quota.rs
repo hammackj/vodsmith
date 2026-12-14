@@ -1,9 +1,12 @@
 //! The daily YouTube quota, counted by VODsmith.
 //!
-//! A Google Cloud project gets 10,000 units a day (more on request). The day
-//! is the API's: it starts at midnight Pacific time. An upload costs 1,600
-//! units (`videos.insert`) and its thumbnail 50 (`thumbnails.set`), so a
-//! fresh day holds six uploads with thumbnails.
+//! A Google Cloud project gets two daily allowances (either can be raised
+//! for a project): 100 `videos.insert` calls, which take nothing from the
+//! units, and 10,000 units shared by the other methods. The day is the
+//! API's: it starts at midnight Pacific time. An upload takes one insert
+//! call, and its thumbnail (`thumbnails.set`) and playlist entry
+//! (`playlistItems.insert`) 50 units each, so a fresh day holds 100 uploads
+//! with thumbnails.
 //!
 //! The API cannot be asked what is left, so the ledger counts each call
 //! VODsmith makes. Uploads made elsewhere (YouTube Studio's own upload costs
@@ -20,25 +23,45 @@ use serde::{Deserialize, Serialize};
 
 use super::{YtError, write_private};
 
-/// The default daily allowance.
-pub const DAILY_LIMIT: u32 = 10_000;
+/// The default daily allowance of units, shared by every method but
 /// `videos.insert`.
-pub const UPLOAD_COST: u32 = 1_600;
+pub const DAILY_LIMIT: u32 = 10_000;
+/// The default daily allowance of `videos.insert` calls.
+pub const INSERT_LIMIT: u32 = 100;
 /// `thumbnails.set`.
 pub const THUMBNAIL_COST: u32 = 50;
 /// `playlistItems.insert`.
 pub const PLAYLIST_COST: u32 = 50;
 /// A list call (`channels.list`, `videos.list`).
 pub const LIST_COST: u32 = 1;
+/// What a `videos.insert` cost in units before the insert calls were
+/// counted apart, to read older ledgers.
+const LEGACY_UPLOAD_COST: u32 = 1_600;
+
+/// The allowance a call is charged to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pool {
+    /// The units shared by every method but `videos.insert`.
+    #[default]
+    Units,
+    /// `videos.insert` calls.
+    Inserts,
+}
 
 /// One call that was charged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Charge {
     /// Unix seconds.
     pub at: i64,
+    /// Units, or insert calls when `pool` is `Inserts`.
     pub units: u32,
     /// `upload soh/ep004`, `thumbnail`, `channel`.
     pub what: String,
+    /// Missing in ledgers written before the insert allowance was counted
+    /// apart; such a charge was in units.
+    #[serde(default)]
+    pub pool: Pool,
 }
 
 /// `youtube-quota.json`.
@@ -47,11 +70,18 @@ pub struct Charge {
 pub struct Ledger {
     /// The Pacific day the count is for (`2026-11-04`).
     pub day: String,
+    /// Units used today.
     pub used: u32,
-    /// The project's allowance when it is not 10,000.
+    /// The project's allowance of units when it is not 10,000.
     pub limit: Option<u32>,
-    /// YouTube said `quotaExceeded` today.
+    /// YouTube said `quotaExceeded` today to a call charged in units.
     pub exhausted: bool,
+    /// `videos.insert` calls made today.
+    pub inserts: u32,
+    /// The project's allowance of `videos.insert` calls when it is not 100.
+    pub insert_limit: Option<u32>,
+    /// YouTube said `quotaExceeded` today to a `videos.insert`.
+    pub inserts_exhausted: bool,
     /// Today's charges.
     pub log: Vec<Charge>,
 }
@@ -60,14 +90,26 @@ pub struct Ledger {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub day: String,
+    /// Units used, of `limit`.
     pub used: u32,
     pub limit: u32,
+    /// Units left.
     pub remaining: u32,
-    /// Uploads with a thumbnail that still fit today.
+    /// `videos.insert` calls made, of `insert_limit`.
+    pub inserts: u32,
+    pub insert_limit: u32,
+    /// `videos.insert` calls left.
+    pub inserts_left: u32,
+    /// Uploads with a thumbnail that still fit today: an insert call and
+    /// `per_upload` units each.
     pub uploads_left: u32,
-    /// Units one upload with its thumbnail takes.
+    /// Units one upload with its thumbnail takes (the insert call itself
+    /// takes none).
     pub per_upload: u32,
+    /// The units ran out by YouTube's count.
     pub exhausted: bool,
+    /// The insert calls ran out by YouTube's count.
+    pub inserts_exhausted: bool,
     /// Unix seconds of the next reset (midnight Pacific).
     pub resets_at: i64,
     /// The reset in local time, `Thu 00:00` style.
@@ -75,12 +117,15 @@ pub struct Status {
 }
 
 impl Status {
-    /// "4 uploads left today (6,750 of 10,000 units), resets 03:00".
+    /// "98 uploads left today (98 of 100 video inserts and 9,900 of 10,000
+    /// units left), resets Thu 00:00".
     pub fn line(&self) -> String {
         let n = self.uploads_left;
         format!(
-            "{n} upload{} left today ({} of {} units left), resets {}",
+            "{n} upload{} left today ({} of {} video inserts and {} of {} units left), resets {}",
             if n == 1 { "" } else { "s" },
+            thousands(self.inserts_left),
+            thousands(self.insert_limit),
             thousands(self.remaining),
             thousands(self.limit),
             self.resets_local
@@ -163,8 +208,27 @@ impl Ledger {
     pub fn load(path: &Path) -> Ledger {
         std::fs::read(path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| Ledger::parse(&b).ok())
             .unwrap_or_default()
+    }
+
+    /// Reads a ledger, also one written before the insert calls were
+    /// counted apart: an upload there was charged 1,600 units, which now
+    /// count as one insert call instead.
+    fn parse(bytes: &[u8]) -> Result<Ledger, serde_json::Error> {
+        let mut l: Ledger = serde_json::from_slice(bytes)?;
+        let v: serde_json::Value = serde_json::from_slice(bytes)?;
+        let has_pool = |c: &serde_json::Value| c.get("pool").is_some();
+        let old = v["log"].as_array().map_or(&[][..], Vec::as_slice);
+        for (c, raw) in l.log.iter_mut().zip(old) {
+            if !has_pool(raw) && c.units == LEGACY_UPLOAD_COST && c.what.starts_with("upload") {
+                l.used = l.used.saturating_sub(LEGACY_UPLOAD_COST);
+                l.inserts = l.inserts.saturating_add(1);
+                c.units = 1;
+                c.pool = Pool::Inserts;
+            }
+        }
+        Ok(l)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), YtError> {
@@ -179,6 +243,8 @@ impl Ledger {
             self.day = today;
             self.used = 0;
             self.exhausted = false;
+            self.inserts = 0;
+            self.inserts_exhausted = false;
             self.log.clear();
         }
     }
@@ -187,14 +253,41 @@ impl Ledger {
         self.limit.unwrap_or(DAILY_LIMIT)
     }
 
+    pub fn insert_limit(&self) -> u32 {
+        self.insert_limit.unwrap_or(INSERT_LIMIT)
+    }
+
+    /// Charges `units` shared units.
     pub fn charge(&mut self, unix: i64, units: u32, what: &str) {
+        self.charge_to(unix, Pool::Units, units, what);
+    }
+
+    /// Charges one `videos.insert` call.
+    pub fn charge_insert(&mut self, unix: i64, what: &str) {
+        self.charge_to(unix, Pool::Inserts, 1, what);
+    }
+
+    fn charge_to(&mut self, unix: i64, pool: Pool, n: u32, what: &str) {
         self.roll(unix);
-        self.used = self.used.saturating_add(units);
+        let count = match pool {
+            Pool::Units => &mut self.used,
+            Pool::Inserts => &mut self.inserts,
+        };
+        *count = count.saturating_add(n);
         self.log.push(Charge {
             at: unix,
-            units,
+            units: n,
             what: what.to_string(),
+            pool,
         });
+    }
+
+    /// Marks `pool` used up today: YouTube said `quotaExceeded`.
+    pub fn exhaust(&mut self, pool: Pool) {
+        match pool {
+            Pool::Units => self.exhausted = true,
+            Pool::Inserts => self.inserts_exhausted = true,
+        }
     }
 
     pub fn status(&self, unix: i64) -> Status {
@@ -206,16 +299,26 @@ impl Ledger {
         } else {
             limit.saturating_sub(l.used)
         };
-        let per_upload = UPLOAD_COST + THUMBNAIL_COST;
+        let insert_limit = l.insert_limit();
+        let inserts_left = if l.inserts_exhausted {
+            0
+        } else {
+            insert_limit.saturating_sub(l.inserts)
+        };
+        let per_upload = THUMBNAIL_COST;
         let resets_at = next_reset(unix);
         Status {
             day: l.day.clone(),
             used: l.used,
             limit,
             remaining,
-            uploads_left: remaining / per_upload,
+            inserts: l.inserts,
+            insert_limit,
+            inserts_left,
+            uploads_left: inserts_left.min(remaining / per_upload),
             per_upload,
             exhausted: l.exhausted,
+            inserts_exhausted: l.inserts_exhausted,
             resets_at,
             resets_local: local_text(resets_at),
         }
@@ -234,6 +337,19 @@ impl Ledger {
                 resets: s.resets_local,
             })
         }
+    }
+
+    /// `UploadQuota` unless an insert call is left today, then `Quota`
+    /// unless `units` (the upload's thumbnail and playlist entry) fit.
+    pub fn ensure_upload(&self, unix: i64, units: u32) -> Result<(), YtError> {
+        let s = self.status(unix);
+        if s.inserts_left == 0 {
+            return Err(YtError::UploadQuota {
+                limit: s.insert_limit,
+                resets: s.resets_local,
+            });
+        }
+        self.ensure(unix, units)
     }
 }
 
@@ -269,8 +385,9 @@ pub fn update<T>(path: &Path, f: impl FnOnce(&mut Ledger) -> T) -> Result<T, YtE
     // Released when `file` is dropped, after the save.
     file.lock().map_err(|e| err(e, &lock))?;
     let mut l = match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b)
-            .map_err(|e| YtError::Invalid(format!("{}: {e}", path.display())))?,
+        Ok(b) => {
+            Ledger::parse(&b).map_err(|e| YtError::Invalid(format!("{}: {e}", path.display())))?
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
         Err(e) => return Err(err(e, path)),
     };
@@ -321,21 +438,111 @@ mod tests {
     fn charges_count_against_the_day_and_a_new_day_starts_over() {
         let t = unix("2026-11-04T15:00:00Z");
         let mut l = Ledger::default();
-        assert_eq!(l.status(t).uploads_left, 6, "10,000 / 1,650");
+        assert_eq!(l.status(t).uploads_left, 100, "100 inserts, 10,000 / 50");
         for _ in 0..2 {
-            l.charge(t, UPLOAD_COST, "upload");
+            l.charge_insert(t, "upload");
             l.charge(t, THUMBNAIL_COST, "thumbnail");
         }
         let s = l.status(t);
-        assert_eq!((s.used, s.remaining, s.uploads_left), (3_300, 6_700, 4));
-        assert!(
-            s.line()
-                .starts_with("4 uploads left today (6,700 of 10,000 units left)")
+        assert_eq!(
+            (
+                s.used,
+                s.remaining,
+                s.inserts,
+                s.inserts_left,
+                s.uploads_left
+            ),
+            (100, 9_900, 2, 98, 98)
         );
-        assert!(l.ensure(t, 1_650).is_ok());
+        assert!(s.line().starts_with(
+            "98 uploads left today (98 of 100 video inserts and 9,900 of 10,000 units left)"
+        ));
+        assert!(l.ensure_upload(t, THUMBNAIL_COST).is_ok());
         // The next Pacific day.
         let s = l.status(unix("2026-11-05T08:00:01Z"));
-        assert_eq!((s.used, s.uploads_left), (0, 6));
+        assert_eq!((s.used, s.inserts, s.uploads_left), (0, 0, 100));
+    }
+
+    #[test]
+    fn each_allowance_runs_out_on_its_own() {
+        let t = unix("2026-11-04T15:00:00Z");
+        // The inserts used up, the units untouched.
+        let mut l = Ledger::default();
+        for _ in 0..INSERT_LIMIT {
+            l.charge_insert(t, "upload");
+        }
+        let s = l.status(t);
+        assert_eq!(
+            (s.inserts_left, s.remaining, s.uploads_left),
+            (0, 10_000, 0)
+        );
+        assert!(matches!(
+            l.ensure_upload(t, THUMBNAIL_COST),
+            Err(YtError::UploadQuota { limit: 100, .. })
+        ));
+        assert!(l.ensure(t, PLAYLIST_COST).is_ok(), "other calls still fit");
+        // The units used up, the inserts untouched.
+        let mut l = Ledger::default();
+        l.charge(t, DAILY_LIMIT, "videos");
+        let s = l.status(t);
+        assert_eq!((s.inserts_left, s.remaining, s.uploads_left), (100, 0, 0));
+        assert!(
+            l.ensure_upload(t, 0).is_ok(),
+            "an upload without a thumbnail"
+        );
+        assert!(matches!(
+            l.ensure_upload(t, THUMBNAIL_COST),
+            Err(YtError::Quota { remaining: 0, .. })
+        ));
+        // YouTube's own word on either.
+        let mut l = Ledger::default();
+        l.roll(t);
+        l.exhaust(Pool::Inserts);
+        let s = l.status(t);
+        assert_eq!((s.inserts_left, s.remaining), (0, 10_000));
+        let mut l = Ledger::default();
+        l.roll(t);
+        l.exhaust(Pool::Units);
+        let s = l.status(t);
+        assert_eq!((s.inserts_left, s.remaining), (100, 0));
+    }
+
+    #[test]
+    fn custom_limits_count_for_each_allowance() {
+        let t = unix("2026-11-04T15:00:00Z");
+        let mut l = Ledger {
+            limit: Some(500),
+            insert_limit: Some(3),
+            ..Ledger::default()
+        };
+        let s = l.status(t);
+        assert_eq!((s.insert_limit, s.limit, s.uploads_left), (3, 500, 3));
+        l.charge(t, 450, "videos");
+        assert_eq!(l.status(t).uploads_left, 1, "50 units: one thumbnail");
+    }
+
+    #[test]
+    fn an_older_ledger_loads_with_its_uploads_as_insert_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("youtube-quota.json");
+        let today = pacific_day(super::super::now());
+        let old = r#"{"day":"DAY","used":3351,"limit":null,"exhausted":false,"log":[
+                {"at":1,"units":1600,"what":"upload soh/ep004"},
+                {"at":2,"units":50,"what":"thumbnail"},
+                {"at":3,"units":1600,"what":"upload soh/ep005"},
+                {"at":4,"units":50,"what":"thumbnail"},
+                {"at":5,"units":1,"what":"channel"}]}"#;
+        std::fs::write(&path, old.replace("DAY", &today.to_string())).unwrap();
+        let l = Ledger::load(&path);
+        assert_eq!((l.used, l.inserts), (151, 2));
+        assert_eq!(l.log[0].pool, Pool::Inserts);
+        assert_eq!(l.log[1].pool, Pool::Units);
+        // Saved and read again, nothing moves twice.
+        update(&path, |_| ()).unwrap();
+        let again = Ledger::load(&path);
+        if again.day == l.day {
+            assert_eq!((again.used, again.inserts), (151, 2));
+        }
     }
 
     #[test]
@@ -353,8 +560,10 @@ mod tests {
             limit: Some(50_000),
             ..Ledger::default()
         };
-        l.charge(t, UPLOAD_COST, "upload");
-        assert_eq!(l.status(t).uploads_left, 29);
+        l.charge(t, 1_650, "videos");
+        assert_eq!(l.status(t).uploads_left, 100, "the inserts are the limit");
+        l.charge(t, 46_000, "videos");
+        assert_eq!(l.status(t).uploads_left, 47, "2,350 units: 47 thumbnails");
     }
 
     /// Two parties meeting inside `update`'s closure. Each waits up to a
@@ -426,11 +635,11 @@ mod tests {
         race(
             &path,
             |l| l.exhausted = true,
-            |l| l.charge(super::super::now(), UPLOAD_COST, "upload"),
+            |l| l.charge(super::super::now(), THUMBNAIL_COST, "thumbnail"),
         );
         let l = Ledger::load(&path);
         assert!(l.exhausted);
-        assert_eq!(l.used, UPLOAD_COST);
+        assert_eq!(l.used, THUMBNAIL_COST);
     }
 
     #[test]
