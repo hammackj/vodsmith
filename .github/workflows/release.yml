@@ -24,11 +24,16 @@ env:
 
 jobs:
   appimage:
-    name: AppImage
+    name: AppImage (${{ matrix.flavor }})
     # Ubuntu 24.04's glibc (2.39) is the oldest the AppImage runs on.
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # cuda: GPU transcription, against the host's CUDA 13 runtime.
+        flavor: [cpu, cuda]
+    env:
+      VODSMITH_FLAVOR: ${{ matrix.flavor }}
     steps:
       - uses: actions/checkout@v4
 
@@ -53,6 +58,26 @@ jobs:
           pip3 install --user --break-system-packages 'meson>=1.4'
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # nvcc, the CUDA runtime and cuBLAS (the newest 13.x) from NVIDIA's
+      # repository, to build whisper.cpp's CUDA backend.
+      - name: Install the CUDA toolkit
+        if: matrix.flavor == 'cuda'
+        run: |
+          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          v=$(apt-cache pkgnames cuda-nvcc-13- | sed 's/^cuda-nvcc-//' | sort -V | tail -1)
+          echo "CUDA $v"
+          sudo apt-get install -y --no-install-recommends \
+            "cuda-nvcc-$v" "cuda-cudart-dev-$v" "libcublas-dev-$v" "cuda-crt-$v" || \
+          sudo apt-get install -y --no-install-recommends \
+            "cuda-nvcc-$v" "cuda-cudart-dev-$v" "libcublas-dev-$v"
+          cuda=/usr/local/cuda-${v/-/.}
+          echo "CUDA_PATH=$cuda" >> "$GITHUB_ENV"
+          echo "$cuda/bin" >> "$GITHUB_PATH"
+          echo "LIBRARY_PATH=$cuda/lib64" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$cuda/lib64" >> "$GITHUB_ENV"
+
       - name: Cache GStreamer
         id: gst-cache
         uses: actions/cache@v4
@@ -70,7 +95,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: appimage
+          key: appimage-${{ matrix.flavor }}
 
       - name: Build the AppImage
         run: packaging/appimage/build-appimage.sh "$GST_PREFIX" "$RUNNER_TEMP/out"
@@ -79,7 +104,7 @@ jobs:
       - name: Check the bundled plugins
         run: |
           cd "$RUNNER_TEMP/out"
-          img=$(ls VODsmith-*-x86_64.AppImage)
+          img=$(ls VODsmith-*.AppImage)
           ./"$img" --appimage-extract >/dev/null
           export GST_PLUGIN_SYSTEM_PATH_1_0="$PWD/squashfs-root/usr/lib/gstreamer-1.0"
           export GST_PLUGIN_SCANNER_1_0="$PWD/squashfs-root/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
@@ -105,13 +130,26 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: appimage
+          name: appimage-${{ matrix.flavor }}
           path: ${{ runner.temp }}/out/*
 
-      - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/')
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: appimage
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: appimage-*
+          merge-multiple: true
+          path: out
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            --title "VODsmith ${GITHUB_REF_NAME#v}" "$RUNNER_TEMP"/out/*
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes --title "VODsmith ${GITHUB_REF_NAME#v}" out/*
