@@ -18,6 +18,7 @@
 //! renamed into place, so a crash never leaves a half-written result that
 //! the cache skip would trust.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -271,6 +272,9 @@ struct State {
     pending: Vec<Pending>, // submission order
     running: Vec<(JobId, Resource, Arc<AtomicBool>)>,
     statuses: Vec<JobStatus>,
+    /// Every job's final status, sent when it finishes. Kept apart from
+    /// `statuses` (the list the user clears) so a waiter never loses it.
+    completions: HashMap<JobId, watch::Sender<Option<JobStatus>>>,
     records: Vec<Record>,
     /// Saved by an earlier run, not submitted (yet). Kept in the file so a
     /// queue that never calls `resume` (the CLI) does not erase them.
@@ -298,6 +302,14 @@ impl State {
             .collect();
         if let Err(e) = write_saved(&store.path, &recs) {
             tracing::warn!("could not save {}: {e}", store.path.display());
+        }
+    }
+
+    /// Sends the finished row of job `id` to whoever waits for it.
+    fn complete(&self, id: JobId) {
+        let row = self.statuses.iter().find(|s| s.id == id);
+        if let (Some(tx), Some(s)) = (self.completions.get(&id), row) {
+            tx.send_replace(Some(s.clone()));
         }
     }
 
@@ -405,6 +417,7 @@ impl Shared {
                         }
                         s.state = state;
                     }
+                    st.complete(p.id);
                     shared.publish(&st);
                 }
                 shared.pump();
@@ -530,7 +543,10 @@ impl JobQueue {
                 boosted: false,
                 resumable: spec.is_some() && !cached,
             });
-            if !cached {
+            st.completions.insert(id, watch::channel(None).0);
+            if cached {
+                st.complete(id);
+            } else {
                 if let Some(spec) = spec {
                     st.inherited.retain(|r| r.spec != spec);
                     st.records.push(Record {
@@ -617,6 +633,8 @@ impl JobQueue {
             boosted: false,
             resumable: true,
         });
+        st.completions.insert(id, watch::channel(None).0);
+        st.complete(id);
         st.records.push(Record { id, rec });
         st.persist();
         self.shared.publish(&st);
@@ -706,6 +724,9 @@ impl JobQueue {
         for s in st.statuses.iter_mut().filter(|s| queued.contains(&s.id)) {
             s.state = JobState::Cancelled;
         }
+        for id in queued {
+            st.complete(id);
+        }
         self.shared.publish(&st);
     }
 
@@ -750,6 +771,7 @@ impl JobQueue {
                 if let Some(s) = st.statuses.iter_mut().find(|s| s.id == *id) {
                     s.state = JobState::Cancelled;
                 }
+                st.complete(*id);
             } else if let Some(r) = st.running.iter().find(|r| r.0 == *id) {
                 r.2.store(true, Ordering::Relaxed);
             }
@@ -780,12 +802,13 @@ impl JobQueue {
         self.shared.publish(&st);
     }
 
-    /// Resolves when job `id` has finished, returning its final status.
+    /// Resolves when job `id` has finished, returning its final status;
+    /// `None` for an id this queue never gave out. Clearing, dismissing or
+    /// retrying the job's row does not lose it.
     pub async fn wait(&self, id: JobId) -> Option<JobStatus> {
-        let mut rx = self.subscribe();
-        let done = |v: &Vec<JobStatus>| v.iter().any(|s| s.id == id && s.state.is_finished());
-        rx.wait_for(done).await.ok()?;
-        self.statuses().into_iter().find(|s| s.id == id)
+        let mut rx = self.shared.lock().completions.get(&id)?.subscribe();
+        let done = rx.wait_for(Option::is_some).await.ok()?;
+        done.clone()
     }
 }
 
@@ -1147,6 +1170,101 @@ mod persist_tests {
 
     async fn state_of(q: &JobQueue, id: JobId) -> JobState {
         q.wait(id).await.unwrap().state
+    }
+
+    /// `wait` with a deadline, so a lost completion fails instead of hanging.
+    async fn wait_within(q: &JobQueue, id: JobId) -> Option<JobStatus> {
+        let w = q.wait(id);
+        tokio::time::timeout(Duration::from_secs(5), w)
+            .await
+            .expect("the wait never finished")
+    }
+
+    /// Resolves once the list shows job `id` finished.
+    async fn finished(q: &JobQueue, id: JobId) {
+        q.subscribe()
+            .wait_for(|v| v.iter().any(|s| s.id == id && s.state.is_finished()))
+            .await
+            .unwrap();
+    }
+
+    /// Waits for a job while its row is removed: the waiter is registered
+    /// while the job is held queued, then the job finishes, then `remove`
+    /// runs before the waiter looks again.
+    async fn wait_across(
+        q: &JobQueue,
+        id: JobId,
+        remove: impl FnOnce(&JobQueue),
+    ) -> Option<JobStatus> {
+        let mut w = Box::pin(q.wait(id));
+        let early = tokio::time::timeout(Duration::from_millis(20), &mut w).await;
+        assert!(early.is_err(), "finished while paused");
+        q.set_paused(false);
+        finished(q, id).await;
+        remove(q);
+        tokio::time::timeout(Duration::from_secs(5), w)
+            .await
+            .expect("the wait never finished")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn waiting_for_an_unknown_job_returns_none() {
+        let q = Rig::new("ok").queue();
+        assert!(wait_within(&q, 9999).await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clearing_finished_jobs_keeps_their_completion() {
+        let rig = Rig::new("ok");
+        let q = rig.queue();
+        let before = q.submit(rig.job(JobKind::Silence, "a", "ok"));
+        finished(&q, before).await;
+        q.clear_finished();
+        assert!(q.statuses().is_empty());
+        assert_eq!(wait_within(&q, before).await.unwrap().state, JobState::Done);
+
+        q.set_paused(true);
+        let during = q.submit(rig.job(JobKind::Silence, "b", "ok"));
+        let s = wait_across(&q, during, JobQueue::clear_finished).await;
+        assert_eq!(s.unwrap().state, JobState::Done);
+        assert!(q.statuses().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dismissing_a_job_keeps_its_completion() {
+        let rig = Rig::new("ok");
+        let q = rig.queue();
+        let before = q.submit(rig.job(JobKind::Silence, "a", "fail"));
+        finished(&q, before).await;
+        assert!(q.dismiss(before));
+        let s = wait_within(&q, before).await.unwrap();
+        assert_eq!(s.state, JobState::Failed("boom".into()));
+
+        q.set_paused(true);
+        let during = q.submit(rig.job(JobKind::Silence, "b", "fail"));
+        let s = wait_across(&q, during, |q| assert!(q.dismiss(during))).await;
+        assert_eq!(s.unwrap().state, JobState::Failed("boom".into()));
+        assert!(q.statuses().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retrying_a_job_keeps_the_failed_run_completion() {
+        let rig = Rig::new("ok");
+        let q = rig.queue();
+        let before = q.submit(rig.job(JobKind::Silence, "a", "fail"));
+        finished(&q, before).await;
+        let again = q.retry(before).unwrap();
+        let s = wait_within(&q, before).await.unwrap();
+        assert_eq!(s.state, JobState::Failed("boom".into()));
+        assert_eq!(wait_within(&q, again).await.unwrap().state, JobState::Done);
+
+        q.set_paused(true);
+        let during = q.submit(rig.job(JobKind::Silence, "b", "fail"));
+        let retried = std::cell::Cell::new(None);
+        let s = wait_across(&q, during, |q| retried.set(Some(q.retry(during).unwrap()))).await;
+        assert_eq!(s.unwrap().state, JobState::Failed("boom".into()));
+        let again = retried.get().unwrap();
+        assert_eq!(wait_within(&q, again).await.unwrap().state, JobState::Done);
     }
 
     #[test]
