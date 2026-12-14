@@ -320,19 +320,25 @@ fn the_silence_row_goes_out_of_date_when_the_mic_stream_changes() {
     assert_eq!(ed.h.get_all_by_label("out of date").count(), 1);
 }
 
-/// The Run button of `row` in the Analysis tab's rows (0 transcript,
-/// 1 silence, 2 activity), by position.
-fn click_run(ed: &mut Editor, row: usize) {
-    let mut ys: Vec<f32> =
-        ed.h.get_all_by_label("Run")
+/// Clicks the Run (or Re-run) button on the row labelled `row` in the
+/// Analysis tab ("Silence", "Activity", ...): the button level with a
+/// label of that text (the name shows elsewhere too, without a button).
+fn click_run(ed: &mut Editor, row: &str) {
+    let rows: Vec<f32> =
+        ed.h.query_all_by_value(row)
             .map(|n| n.rect().center().y)
             .collect();
-    ys.sort_by(f32::total_cmp);
-    let y = ys[row];
-    ed.h.get_all_by_label("Run")
-        .find(|n| n.rect().center().y == y)
-        .expect("the Run button")
-        .click();
+    ed.h.query_all_by_label("Run")
+        .chain(ed.h.query_all_by_label("Re-run"))
+        .find(|n| {
+            let y = n.rect().center().y;
+            rows.iter().any(|r| (r - y).abs() < 4.0)
+        })
+        .expect("the row's Run button")
+        // Through accesskit: the button can move sideways between frames
+        // (the status column follows its text), and a pointer click at
+        // last frame's place would miss it.
+        .click_accesskit();
     ed.frames(3);
 }
 
@@ -366,20 +372,22 @@ fn silence_and_activity_run_before_the_proxy_is_built() {
         .statuses()
         .iter()
         .any(|s| s.kind == JobKind::Proxy && !s.state.is_finished());
-    click_run(&mut ed, 2);
-    // The proxy can finish between the look above and the click; only a
-    // run asked for while it is still building waits for it.
-    let still_building = ed
-        .app()
-        .jobs_for_test()
-        .unwrap()
-        .statuses()
-        .iter()
-        .any(|s| s.kind == JobKind::Proxy && !s.state.is_finished());
-    if building && still_building {
-        assert!(ed.has_label("waiting for proxy"));
+    click_run(&mut ed, "Activity");
+    // A run asked for while the proxy is building waits for its file. The
+    // file can be written before the job is marked finished, so the proxy
+    // can be ready by the click even though the job still showed running:
+    // then there is nothing to wait for.
+    if building {
+        let key = ed.project().assets[0].cache_key.clone();
+        let paths = ProjectPaths::new(ed.project_dir());
+        let proxy =
+            vodsmith_media::proxy::video_path(&vodsmith_media::proxy::proxy_dir(&paths, &key));
+        assert!(
+            ed.has_label("waiting for proxy") || proxy.is_file(),
+            "the run neither waits nor has its proxy"
+        );
     }
-    click_run(&mut ed, 1);
+    click_run(&mut ed, "Silence");
     // The video proxy is built first; under a parallel test run that alone
     // can take most of one TIMEOUT, so allow a few.
     let mut waited = 0;

@@ -103,8 +103,16 @@ fn queued_videos_render_one_after_another_and_a_broken_one_is_skipped() {
     // The good one finished, so it left the queue (the default);
     // the failed one stays.
     assert_eq!(entries.len(), 1, "{entries:?}");
-    // The run is over: the lock is free for `vodsmith queue run`.
-    assert!(Queue::load(&qdir).unwrap().take_runner_lock().is_ok());
+    // The run is over: the lock is free for `vodsmith queue run`. The
+    // editor lets it go on the frame it finds nothing left to render, which
+    // can come a few frames after the last entry stops rendering.
+    let mut tries = 0;
+    while Queue::load(&qdir).unwrap().take_runner_lock().is_err() {
+        tries += 1;
+        assert!(tries < 100, "the editor kept the runner lock");
+        ed.frames(5);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Next moves a waiting entry before the others; the order is
