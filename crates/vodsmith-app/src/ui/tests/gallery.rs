@@ -857,3 +857,97 @@ fn linked_videos_show_their_numbers_on_the_library_and_series_pages() {
             .is_some()
     );
 }
+
+/// An outro's card says it is not rendered yet, and a click opens its page.
+#[test]
+fn an_outro_card_opens_its_page() {
+    let (_t, root) = library();
+    let mut outros = vodsmith_media::outros::OutroList::load_from(&root).unwrap();
+    outros
+        .add(vodsmith_media::outros::Outro {
+            id: "eq".into(),
+            name: "EverQuest members".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut ed = Editor::on_start_screen();
+    ed.app_mut().use_library_for_test(root);
+    wait_for_scan(&mut ed);
+    assert!(ed.has_label_containing("Outro EverQuest members, "));
+    assert!(ed.has_label_containing("not rendered yet"));
+    ed.harness()
+        .get_by_label_contains("Outro EverQuest members, ")
+        .click();
+    ed.frames(2);
+    assert_eq!(
+        ed.app().gallery().view(),
+        &crate::ui::gallery::View::Outro("eq".into())
+    );
+}
+
+/// A short on its series page shows its place in the render queue, and a
+/// click opens the short.
+#[test]
+fn a_queued_short_shows_its_place_and_opens() {
+    let (t, root) = library();
+    let ep2 = root.join("brightvale/episodes/ep002");
+    let mut list = vodsmith_media::videos::VideoList::load_from(&root).unwrap();
+    let (_, short_dir) = list
+        .add_short(
+            "Highlight",
+            vodsmith_media::videos::ShortSource {
+                series: Some("brightvale".into()),
+                episode: Some(2),
+                project: ep2,
+                short: vodsmith_core::model::ShortId(1),
+                number: None,
+            },
+        )
+        .unwrap();
+    vodsmith_core::io::create(
+        &short_dir,
+        ProjectSettings::new(FrameRate::new(60, 1), 1080, 1920),
+    )
+    .unwrap();
+    let qdir = t.path().join("queue");
+    let mut q = crate::render_queue::Queue::load(&qdir).unwrap();
+    let project =
+        vodsmith_core::io::load(&vodsmith_core::io::ProjectPaths::new(&short_dir)).unwrap();
+    let req = crate::render_queue::request_for_episode(&project, &short_dir);
+    q.add(&project, &short_dir, "Highlight".to_string(), req)
+        .unwrap();
+    let mut ed = Editor::on_start_screen();
+    ed.app_mut().gallery_mut().use_queue_dir_for_test(qdir);
+    ed.app_mut().use_library_for_test(root);
+    wait_for_scan(&mut ed);
+    ed.app_mut().gallery_mut().show_series("brightvale");
+    ed.frames(3);
+    assert!(ed.has_label_containing("Highlight, short of episode 2, "));
+    assert!(ed.has_label_containing(", queued #1 to render"));
+    ed.harness()
+        .get_by_label_contains("Highlight, short of episode 2, ")
+        .click();
+    ed.settle("the short opens", |a| a.project().is_some());
+    assert_eq!(
+        ed.project_dir().canonicalize().unwrap(),
+        short_dir.canonicalize().unwrap()
+    );
+}
+
+/// An episode whose cover is deleted after the scan still draws its card,
+/// and a click opens it.
+#[test]
+fn an_episode_with_a_missing_cover_still_opens() {
+    let (_t, root) = library();
+    let gate = root.join("gate/episodes/ep003");
+    let mut ed = Editor::on_start_screen();
+    ed.app_mut().use_library_for_test(root);
+    wait_for_scan(&mut ed);
+    std::fs::remove_file(gate.join(".vodsmith/cover.jpg")).unwrap();
+    ed.app_mut().gallery_mut().show_series("gate");
+    ed.frames(5);
+    ed.harness()
+        .get_by_label_contains("Gate Runners, episode 3, ")
+        .click();
+    ed.settle("the episode opens", |a| a.project().is_some());
+}
