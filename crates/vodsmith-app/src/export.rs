@@ -602,11 +602,31 @@ fn layout_versions(
     }
 }
 
-/// What [`write_captions`] wrote.
+/// What [`PendingCaptions::write`] wrote.
 #[derive(Clone, Debug)]
 pub struct CaptionsOut {
     pub path: PathBuf,
     pub count: usize,
+}
+
+/// Captions built for an export but not written yet: the `.srt` beside the
+/// video is replaced only once the video itself is (a failed or cancelled
+/// render leaves the previous pair as it was).
+#[derive(Debug)]
+pub struct PendingCaptions {
+    path: PathBuf,
+    srt: String,
+    count: usize,
+}
+
+impl PendingCaptions {
+    pub fn write(self) -> Result<CaptionsOut> {
+        write_atomic(&self.path, self.srt.as_bytes())?;
+        Ok(CaptionsOut {
+            path: self.path,
+            count: self.count,
+        })
+    }
 }
 
 /// Builds the captions of `project` from the cached transcripts, mapped to
@@ -635,13 +655,14 @@ pub fn build_captions(
     ))
 }
 
-/// Writes the SRT for `req` if it asks for captions. `None` when it does
-/// not. An error (no transcript, nothing spoken) never affects the video.
-pub fn write_captions(
+/// Builds the SRT for `req` if it asks for captions, to be written once the
+/// video is ([`PendingCaptions::write`]). `None` when it does not. An error
+/// (no transcript, nothing spoken) never affects the video.
+pub fn prepare_captions(
     project: &Project,
     paths: &ProjectPaths,
     req: &ExportRequest,
-) -> Result<Option<CaptionsOut>> {
+) -> Result<Option<PendingCaptions>> {
     if !req.captions {
         return Ok(None);
     }
@@ -652,10 +673,9 @@ pub fn write_captions(
             "no captions: the recordings have no transcript (run transcription first) or no spoken words are on the timeline"
         );
     }
-    let path = captions_path(&req.out);
-    write_atomic(&path, vodsmith_core::captions::to_srt(&caps).as_bytes())?;
-    Ok(Some(CaptionsOut {
-        path,
+    Ok(Some(PendingCaptions {
+        path: captions_path(&req.out),
+        srt: vodsmith_core::captions::to_srt(&caps),
         count: caps.len(),
     }))
 }
@@ -926,9 +946,12 @@ mod tests {
             policy: EncoderPolicy::Auto,
             captions: false,
         };
-        assert!(write_captions(&p, &paths, &req).unwrap().is_none());
+        assert!(prepare_captions(&p, &paths, &req).unwrap().is_none());
         req.captions = true;
-        let done = write_captions(&p, &paths, &req).unwrap().unwrap();
+        let pending = prepare_captions(&p, &paths, &req).unwrap().unwrap();
+        // Nothing is written until the video is.
+        assert!(!dir.path().join("out/video.srt").exists());
+        let done = pending.write().unwrap();
         assert_eq!(done.path, dir.path().join("out/video.srt"));
         assert_eq!(done.count, 2);
         assert_eq!(
