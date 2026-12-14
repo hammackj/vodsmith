@@ -65,8 +65,9 @@ keys, analysis, export, agent and CLI reference.
 
 - Linux (developed on Arch-based CachyOS; other distributions should work
   with the equivalent packages).
-- Rust stable, edition 2024 (Rust 1.85 or newer). `rust-toolchain.toml` picks
-  the stable channel for you when you use rustup.
+- Rust 1.96 or newer, edition 2024 (1.96 is the oldest that builds the
+  locked dependencies, and CI checks it). `rust-toolchain.toml` picks the
+  stable channel for you when you use rustup.
 - GStreamer 1.24 or newer with **GStreamer Editing Services**, the base,
   good, bad and ugly plugin sets, and gst-libav.
 - `ffmpeg` (exports write their AAC audio with it; test fixtures use it).

@@ -65,6 +65,31 @@ jobs:
             XDG_CACHE_HOME="$T/cache"
           cargo test --workspace --locked
 
+  msrv:
+    name: Rust 1.96 (minimum)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libges-1.0-dev \
+            libxkbcommon-dev libwayland-dev libfontconfig-dev
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+
+      # `+1.96.0` overrides rust-toolchain.toml (which picks stable), so this
+      # really builds with the declared `rust-version`.
+      - name: Check
+        run: cargo +1.96.0 check --workspace --all-targets --locked
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-24.04
