@@ -59,8 +59,10 @@ pub struct Uploader {
     quota: PathBuf,
     /// Bytes per request (a multiple of 256 KiB).
     pub chunk: usize,
-    /// The first wait after a failed chunk (doubles each time).
+    /// The first wait after a failed chunk, or one YouTube confirmed nothing
+    /// new of (doubles each time).
     pub retry_delay: Duration,
+    /// Tries after that, in a row, before the upload stops.
     pub retries: u32,
 }
 
@@ -223,8 +225,10 @@ impl Uploader {
         }
     }
 
-    /// Where a session is: `Ok(Err(bytes))` still going, `Ok(Ok(id))` done.
-    fn progress_of(&self, r: Response) -> Result<Result<String, u64>, YtError> {
+    /// Where a session is, from the answer to a chunk or a status query:
+    /// `Ok(Err(bytes))` still going, `Ok(Ok(id))` done. More bytes than the
+    /// video's `size` is an error.
+    fn progress_of(&self, r: Response, size: u64) -> Result<Result<String, u64>, YtError> {
         match r.status().as_u16() {
             200 | 201 => {
                 let v: serde_json::Value = r.json().map_err(http_err)?;
@@ -241,6 +245,11 @@ impl Uploader {
                     .and_then(|v| v.rsplit('-').next())
                     .and_then(|n| n.trim().parse::<u64>().ok())
                     .map_or(0, |last| last + 1);
+                if sent > size {
+                    return Err(YtError::Invalid(format!(
+                        "YouTube confirmed {sent} bytes of a {size}-byte video"
+                    )));
+                }
                 Ok(Err(sent))
             }
             404 | 410 => Err(YtError::SessionExpired),
@@ -256,7 +265,7 @@ impl Uploader {
                 .header("Content-Range", format!("bytes */{size}"))
                 .header("Content-Length", 0)
         })?;
-        self.progress_of(r)
+        self.progress_of(r, size)
     }
 
     fn put_chunk(
@@ -279,7 +288,7 @@ impl Uploader {
                 .header("Content-Range", &range)
                 .body(buf.clone())
         })?;
-        self.progress_of(r)
+        self.progress_of(r, size)
     }
 
     /// Uploads the plan's video (resuming a session that is under way) and
@@ -372,20 +381,44 @@ impl Uploader {
         if done.is_none() {
             let mut file = std::fs::File::open(&plan.video)
                 .map_err(|e| YtError::Invalid(format!("{}: {e}", plan.video.display())))?;
+            // Failed requests and answers that confirmed nothing new, in a
+            // row; each is bounded by `retries` and waits longer each time.
             let mut failures = 0;
+            let mut stalled = 0;
+            // The answer to the status query after a failure, handled like
+            // any other answer.
+            let mut recovered = None;
             while done.is_none() {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(YtError::Cancelled);
                 }
-                let step = if sent >= plan.size {
-                    self.query(&session, plan.size)
-                } else {
-                    self.put_chunk(&session, &mut file, sent, plan.size)
+                let recovery = recovered.is_some();
+                let step = match recovered.take() {
+                    Some(r) => r,
+                    None if sent >= plan.size => self.query(&session, plan.size),
+                    None => self.put_chunk(&session, &mut file, sent, plan.size),
                 };
                 match step {
                     Ok(Ok(id)) => done = Some(id),
                     Ok(Err(n)) => {
-                        failures = 0;
+                        if n > sent {
+                            failures = 0;
+                            stalled = 0;
+                        } else if !recovery {
+                            // A status query after a failure may well find
+                            // nothing new; a chunk's answer should not.
+                            if stalled >= self.retries {
+                                return Err(YtError::Invalid(format!(
+                                    "YouTube confirmed nothing new {} times in a row (at byte {n} \
+                                     of {}); the upload carries on from there next time",
+                                    stalled + 1,
+                                    plan.size
+                                )));
+                            }
+                            stalled += 1;
+                            tracing::warn!("upload confirmed nothing new; retry {stalled}");
+                            std::thread::sleep(self.retry_delay * 2u32.pow(stalled - 1));
+                        }
                         sent = n;
                         state.sent = n;
                         save_state(dir, &state)?;
@@ -398,10 +431,9 @@ impl Uploader {
                         failures += 1;
                         tracing::warn!("upload chunk failed ({e}); retry {failures}");
                         std::thread::sleep(self.retry_delay * 2u32.pow(failures - 1));
-                        // Where YouTube got to, before sending more.
-                        if let Ok(Err(n)) = self.query(&session, plan.size) {
-                            sent = n;
-                        }
+                        // Where YouTube got to, before sending more: maybe
+                        // all of it.
+                        recovered = Some(self.query(&session, plan.size));
                     }
                     Err(e) => return Err(e),
                 }
