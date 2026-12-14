@@ -797,18 +797,7 @@ impl YoutubeUi {
 
     fn show(&mut self, ctx: &Context) {
         let mut window = true;
-        let mut upload: Option<PathBuf> = None;
-        let mut start_over: Option<PathBuf> = None;
-        let mut cancel = false;
-        let mut unqueue: Option<PathBuf> = None;
-        let mut hold_now: Option<(PathBuf, String)> = None;
-        let mut connect = false;
-        let mut find = false;
-        let mut refresh_now = false;
-        let mut save_links: Option<Vec<Proposal>> = None;
-        let mut drop_links = false;
-        let mut toggle_confirm: Option<PathBuf> = None;
-        let mut send: Option<(PathBuf, bool)> = None;
+        let mut actions = Vec::new();
         let files = self.files();
         egui::Window::new("YouTube uploads")
             .id(Id::NULL.with("vodsmith_youtube"))
@@ -819,365 +808,536 @@ impl YoutubeUi {
             .show(ctx, |ui| {
                 let ov = self.overview.clone();
                 let connected = ov.as_ref().is_some_and(|o| o.connected);
-                match &ov {
-                    Some(o) if o.connected => {
-                        ui.label(
-                            RichText::new(format!(
-                                "Connected to {}",
-                                o.channel.as_deref().unwrap_or("YouTube")
-                            ))
-                            .color(theme::TEXT),
-                        );
-                    }
-                    Some(o) if o.client => {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Not connected.").color(theme::TEXT));
-                            let busy = self.login.is_some();
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Connect\u{2026}"))
-                                .on_hover_text("Sign in to the channel in the browser")
-                                .clicked()
-                            {
-                                connect = true;
-                            }
-                        });
-                        if let Some(url) = &self.login_url {
-                            ui.label(
-                                RichText::new("Waiting for the browser. If it did not open, visit:")
-                                    .color(theme::TEXT_MUTED)
-                                    .small(),
-                            );
-                            ui.add(egui::Label::new(RichText::new(url).small()).wrap());
-                        }
-                    }
-                    _ => {
-                        ui.label(RichText::new("Not connected.").color(theme::TEXT));
-                        ui.label(
-                            RichText::new(format!(
-                                "Make a \"Desktop app\" OAuth client in Google Cloud (APIs & Services > Credentials, with the YouTube Data API v3 enabled), save its JSON as {} and press Connect.",
-                                files.as_ref().map_or_else(String::new, |f| f.client.display().to_string())
-                            ))
-                            .color(theme::TEXT_MUTED)
-                            .small(),
-                        );
-                    }
-                }
-                if let Some(o) = &ov {
-                    ui.label(RichText::new(o.quota.line()).color(theme::TEXT_MUTED).small());
-                }
                 let busy = self.busy();
-                if connected {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Link published videos\u{2026}"))
-                            .on_hover_text(
-                                "Find the channel's videos (uploaded in Studio too) that match \
-                                 projects not linked yet, by title, length and episode number",
-                            )
-                            .clicked()
-                        {
-                            find = true;
-                        }
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Refresh from YouTube"))
-                            .on_hover_text("Read the linked videos again: views, title, privacy")
-                            .clicked()
-                        {
-                            refresh_now = true;
-                        }
-                        let doing = if self.finding.is_some() {
-                            Some("Looking through the channel\u{2026}")
-                        } else if self.linking.is_some() {
-                            Some("Linking\u{2026}")
-                        } else if self.refreshing.is_some() {
-                            Some("Reading the videos from YouTube\u{2026}")
-                        } else if self.pushing.is_some() {
-                            Some("Updating on YouTube\u{2026}")
-                        } else {
-                            None
-                        };
-                        if let Some(t) = doing {
-                            ui.spinner();
-                            ui.label(RichText::new(t).color(theme::TEXT_MUTED).small());
-                        }
-                    });
-                }
-                if let Some(props) = &mut self.proposals
-                    && !props.is_empty()
-                {
-                    ui.add_space(theme::SP_6);
-                    ui.label(
-                        RichText::new("Matches on the channel (untick the wrong ones):")
-                            .color(theme::TEXT),
-                    );
-                    for (p, on) in props.iter_mut() {
-                        ui.checkbox(
-                            on,
-                            RichText::new(format!(
-                                "{}  \u{2192}  {} ({}; {}{})",
-                                p.project_title,
-                                p.video.title,
-                                p.video.privacy,
-                                p.reason,
-                                if p.unsure { "; unsure, check it" } else { "" }
-                            ))
-                            .small()
-                            .color(if p.unsure { theme::EV_LEVEL } else { theme::TEXT }),
-                        );
-                    }
-                    let n = props.iter().filter(|(_, on)| *on).count();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(n > 0 && !busy, egui::Button::new(format!("Link {n}")))
-                            .clicked()
-                        {
-                            save_links = Some(
-                                props.iter().filter(|(_, on)| *on).map(|(p, _)| p.clone()).collect(),
-                            );
-                        }
-                        if widgets::button(ui, "Cancel").clicked() {
-                            drop_links = true;
-                        }
-                    });
-                }
+                self.connection_ui(ui, ov.as_ref(), files.as_ref(), busy, &mut actions);
+                self.proposals_ui(ui, busy, &mut actions);
                 ui.separator();
-                if self.rows.is_empty() {
-                    let text = if self.listing.is_some() {
-                        "Looking for rendered videos\u{2026}"
-                    } else {
-                        "No rendered videos in the library."
-                    };
-                    ui.label(RichText::new(text).color(theme::TEXT_MUTED));
-                }
-                let remaining = ov.as_ref().map_or(0, |o| o.quota.remaining);
-                let resets = ov.as_ref().map_or_else(String::new, |o| o.quota.resets_local.clone());
-                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
-                    for row in &self.rows {
-                        let running = self.running.as_ref().filter(|r| r.dir == row.dir);
-                        let queued = self.waiting.contains(&row.dir);
-                        let held_until = self.held.iter().find(|h| h.dir == row.dir).map(Held::until_local);
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&row.label).color(theme::TEXT).strong());
-                                if let Ok(p) = &row.plan {
-                                    let when = match &p.publish_local {
-                                        Some(t) => format!("private, publishes {t}"),
-                                        None => p.privacy.as_str().to_string(),
-                                    };
-                                    let thumb = if p.thumbnail.is_some() {
-                                        "thumbnail"
-                                    } else {
-                                        "no thumbnail"
-                                    };
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} \u{b7} {} \u{b7} {when} \u{b7} {thumb}",
-                                            p.video.file_name().unwrap_or_default().to_string_lossy(),
-                                            gb(p.size)
-                                        ))
-                                        .color(theme::TEXT_MUTED)
-                                        .small(),
-                                    );
-                                    for w in &p.warnings {
-                                        ui.label(RichText::new(w).color(theme::EV_LEVEL).small());
-                                    }
-                                }
-                                let (text, color) = if let Some(r) = running {
-                                    let total = r.total.load(Ordering::Relaxed);
-                                    let sent = r.sent.load(Ordering::Relaxed);
-                                    let pct = sent * 100 / total.max(1);
-                                    (format!("uploading {pct} % ({} of {})", gb(sent), gb(total)), theme::ACCENT)
-                                } else if queued {
-                                    ("waiting to upload".to_string(), theme::TEXT_MUTED)
-                                } else if let Some(t) = &held_until {
-                                    (
-                                        format!("waiting for quota: uploads by itself after the reset ({t})"),
-                                        theme::TEXT_MUTED,
-                                    )
-                                } else if let Some(id) = &row.state.video_id {
-                                    let how = if row.state.linked_at.is_some() {
-                                        "on YouTube"
-                                    } else {
-                                        "uploaded"
-                                    };
-                                    let seen = row.state.remote.as_ref().map_or_else(String::new, |r| {
-                                        format!(" ({}, {} views)", r.privacy, r.views)
-                                    });
-                                    match row.changes.as_ref().filter(|c| c.text.any()) {
-                                        Some(c) => (
-                                            format!(
-                                                "{how} https://youtu.be/{id}{seen}; {} differs from YouTube",
-                                                c.text.names().join(", ")
-                                            ),
-                                            theme::EV_LEVEL,
-                                        ),
-                                        None => (format!("{how} https://youtu.be/{id}{seen}"), theme::TEXT_MUTED),
-                                    }
-                                } else if row.state.session.is_some() {
-                                    (
-                                        format!(
-                                            "stopped at {} %: Upload carries on",
-                                            row.state.sent * 100 / row.state.size.max(1)
-                                        ),
-                                        theme::EV_LEVEL,
-                                    )
-                                } else if let Err(e) = &row.plan {
-                                    (e.clone(), theme::EV_DEATH)
-                                } else {
-                                    ("not uploaded".to_string(), theme::TEXT_MUTED)
-                                };
-                                ui.label(RichText::new(text).color(color).small());
-                                if let Some((_, e)) = self.errors.iter().find(|(d, _)| *d == row.dir) {
-                                    ui.label(RichText::new(format!("last try: {e}")).color(theme::EV_DEATH).small());
-                                }
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if running.is_some() {
-                                    if widgets::button(ui, "Cancel").clicked() {
-                                        cancel = true;
-                                    }
-                                    return;
-                                }
-                                if queued || held_until.is_some() {
-                                    if widgets::button(ui, "Don't upload").clicked() {
-                                        unqueue = Some(row.dir.clone());
-                                    }
-                                    return;
-                                }
-                                if row.state.video_id.is_some() {
-                                    if self.pushing.as_ref().is_some_and(|(d, _)| *d == row.dir) {
-                                        ui.spinner();
-                                        return;
-                                    }
-                                    let why = if connected {
-                                        "Send the title, description, tags or thumbnail to the video"
-                                    } else {
-                                        "Connect to YouTube first"
-                                    };
-                                    if ui
-                                        .add_enabled(connected && !busy, egui::Button::new("Update on YouTube\u{2026}"))
-                                        .on_hover_text(why)
-                                        .on_disabled_hover_text(why)
-                                        .clicked()
-                                    {
-                                        toggle_confirm = Some(row.dir.clone());
-                                    }
-                                    return;
-                                }
-                                let cost = row.plan.as_ref().map_or(0, |p| p.cost);
-                                let resuming = row.state.session.is_some();
-                                let ok = connected && row.plan.is_ok() && (resuming || remaining >= cost);
-                                let why = if !connected {
-                                    "Connect to YouTube first".to_string()
-                                } else if let Err(e) = &row.plan {
-                                    e.clone()
-                                } else if !ok {
-                                    format!("Not enough quota today ({cost} units needed)")
-                                } else {
-                                    format!("Costs {cost} units of today's quota")
-                                };
-                                if connected && row.plan.is_ok() && !ok {
-                                    // Not enough quota today: hold it for the reset.
-                                    let why = format!(
-                                        "Not enough quota today ({cost} units needed): it uploads by itself after the reset ({resets})"
-                                    );
-                                    if widgets::button(ui, "Upload after reset")
-                                        .on_hover_text(why)
-                                        .clicked()
-                                    {
-                                        hold_now = Some((row.dir.clone(), row.label.clone()));
-                                    }
-                                    return;
-                                }
-                                if ui
-                                    .add_enabled(ok, egui::Button::new("Upload"))
-                                    .on_hover_text(&why)
-                                    .on_disabled_hover_text(&why)
-                                    .clicked()
-                                {
-                                    upload = Some(row.dir.clone());
-                                }
-                                // The saved session was started with other
-                                // settings: a new one (the old is dropped).
-                                if self.restartable.contains(&row.dir)
-                                    && row.state.video_id.is_none()
-                                    && widgets::button(ui, "Start over")
-                                        .on_hover_text(
-                                            "Upload from the start in a new session with the \
-                                             current title, description, privacy and publish time \
-                                             (the unfinished one is dropped; costs the upload's \
-                                             quota again)",
-                                        )
-                                        .clicked()
-                                {
-                                    start_over = Some(row.dir.clone());
-                                }
-                            });
-                        });
-                        if let Some((d, thumb)) = &mut self.confirm
-                            && *d == row.dir
-                        {
-                            update_panel(ui, row, thumb, remaining, &mut send, &mut toggle_confirm);
-                        }
-                        ui.separator();
-                    }
-                });
+                let resets = ov
+                    .as_ref()
+                    .map_or_else(String::new, |o| o.quota.resets_local.clone());
+                let rc = RowCtx {
+                    connected,
+                    busy,
+                    remaining: ov.as_ref().map_or(0, |o| o.quota.remaining),
+                    resets: &resets,
+                };
+                self.rows_ui(ui, rc, &mut actions);
             });
         if !window {
-            self.window = false;
+            actions.push(Action::Close);
         }
-        if connect {
-            self.connect();
-        }
-        if find {
-            self.find_links();
-        }
-        if refresh_now {
-            self.refresh_linked();
-        }
-        if drop_links {
-            self.proposals = None;
-        }
-        if let Some(chosen) = save_links {
-            self.save_links(chosen);
-        }
-        if let Some(d) = toggle_confirm {
-            self.confirm = match &self.confirm {
-                Some((open, _)) if *open == d => None,
-                _ => Some((d, false)),
-            };
-        }
-        if let Some((d, thumb)) = send {
-            self.confirm = None;
-            self.push(d, thumb);
-        }
-        if cancel && let Some(r) = &self.running {
-            r.cancel.store(true, Ordering::Relaxed);
-        }
-        if let Some(d) = unqueue {
-            self.waiting.retain(|w| *w != d);
-            self.after_render.retain(|(w, _, _)| *w != d);
-            if self.held.iter().any(|h| h.dir == d) {
-                self.held.retain(|h| h.dir != d);
-                self.save_held();
+        self.dispatch(actions);
+    }
+
+    /// The top of the window: the sign-in state with "Connect…" (or how to
+    /// get a client), today's quota and, once connected, "Link published
+    /// videos…" and "Refresh from YouTube" with what is being done.
+    fn connection_ui(
+        &self,
+        ui: &mut egui::Ui,
+        ov: Option<&Overview>,
+        files: Option<&Files>,
+        busy: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let connected = ov.is_some_and(|o| o.connected);
+        match ov {
+            Some(o) if o.connected => {
+                ui.label(
+                    RichText::new(format!(
+                        "Connected to {}",
+                        o.channel.as_deref().unwrap_or("YouTube")
+                    ))
+                    .color(theme::TEXT),
+                );
+            }
+            Some(o) if o.client => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Not connected.").color(theme::TEXT));
+                    let busy = self.login.is_some();
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Connect\u{2026}"))
+                        .on_hover_text("Sign in to the channel in the browser")
+                        .clicked()
+                    {
+                        actions.push(Action::Connect);
+                    }
+                });
+                if let Some(url) = &self.login_url {
+                    ui.label(
+                        RichText::new("Waiting for the browser. If it did not open, visit:")
+                            .color(theme::TEXT_MUTED)
+                            .small(),
+                    );
+                    ui.add(egui::Label::new(RichText::new(url).small()).wrap());
+                }
+            }
+            _ => {
+                ui.label(RichText::new("Not connected.").color(theme::TEXT));
+                ui.label(
+                    RichText::new(format!(
+                        "Make a \"Desktop app\" OAuth client in Google Cloud (APIs & Services > Credentials, with the YouTube Data API v3 enabled), save its JSON as {} and press Connect.",
+                        files.map_or_else(String::new, |f| f.client.display().to_string())
+                    ))
+                    .color(theme::TEXT_MUTED)
+                    .small(),
+                );
             }
         }
-        if let Some((d, label)) = hold_now {
-            self.hold(d, label, false);
+        if let Some(o) = ov {
+            ui.label(
+                RichText::new(o.quota.line())
+                    .color(theme::TEXT_MUTED)
+                    .small(),
+            );
         }
-        if let Some(d) = start_over {
-            self.restartable.retain(|x| *x != d);
-            self.start_over = Some(d.clone());
-            upload = Some(d);
+        if connected {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Link published videos\u{2026}"))
+                    .on_hover_text(
+                        "Find the channel's videos (uploaded in Studio too) that match \
+                         projects not linked yet, by title, length and episode number",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::FindLinks);
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Refresh from YouTube"))
+                    .on_hover_text("Read the linked videos again: views, title, privacy")
+                    .clicked()
+                {
+                    actions.push(Action::RefreshLinked);
+                }
+                let doing = if self.finding.is_some() {
+                    Some("Looking through the channel\u{2026}")
+                } else if self.linking.is_some() {
+                    Some("Linking\u{2026}")
+                } else if self.refreshing.is_some() {
+                    Some("Reading the videos from YouTube\u{2026}")
+                } else if self.pushing.is_some() {
+                    Some("Updating on YouTube\u{2026}")
+                } else {
+                    None
+                };
+                if let Some(t) = doing {
+                    ui.spinner();
+                    ui.label(RichText::new(t).color(theme::TEXT_MUTED).small());
+                }
+            });
         }
-        if let Some(d) = upload {
-            if self.running.is_none() {
-                self.start(d);
-            } else if !self.waiting.contains(&d) {
-                self.waiting.push(d);
+    }
+
+    /// The matches "Link published videos…" found, a tick each, with
+    /// "Link n" and Cancel.
+    fn proposals_ui(&mut self, ui: &mut egui::Ui, busy: bool, actions: &mut Vec<Action>) {
+        let Some(props) = &mut self.proposals else {
+            return;
+        };
+        if props.is_empty() {
+            return;
+        }
+        ui.add_space(theme::SP_6);
+        ui.label(
+            RichText::new("Matches on the channel (untick the wrong ones):").color(theme::TEXT),
+        );
+        for (p, on) in props.iter_mut() {
+            ui.checkbox(
+                on,
+                RichText::new(format!(
+                    "{}  \u{2192}  {} ({}; {}{})",
+                    p.project_title,
+                    p.video.title,
+                    p.video.privacy,
+                    p.reason,
+                    if p.unsure { "; unsure, check it" } else { "" }
+                ))
+                .small()
+                .color(if p.unsure {
+                    theme::EV_LEVEL
+                } else {
+                    theme::TEXT
+                }),
+            );
+        }
+        let n = props.iter().filter(|(_, on)| *on).count();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(n > 0 && !busy, egui::Button::new(format!("Link {n}")))
+                .clicked()
+            {
+                actions.push(Action::SaveLinks(
+                    props
+                        .iter()
+                        .filter(|(_, on)| *on)
+                        .map(|(p, _)| p.clone())
+                        .collect(),
+                ));
+            }
+            if widgets::button(ui, "Cancel").clicked() {
+                actions.push(Action::DropLinks);
+            }
+        });
+    }
+
+    /// The rendered videos, one row each, with the open "Update on
+    /// YouTube…" panel under its row.
+    fn rows_ui(&mut self, ui: &mut egui::Ui, rc: RowCtx, actions: &mut Vec<Action>) {
+        if self.rows.is_empty() {
+            let text = if self.listing.is_some() {
+                "Looking for rendered videos\u{2026}"
+            } else {
+                "No rendered videos in the library."
+            };
+            ui.label(RichText::new(text).color(theme::TEXT_MUTED));
+        }
+        egui::ScrollArea::vertical()
+            .max_height(460.0)
+            .show(ui, |ui| {
+                for row in &self.rows {
+                    ui.horizontal(|ui| {
+                        self.row_status_ui(ui, row);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.row_buttons_ui(ui, row, rc, actions);
+                        });
+                    });
+                    if let Some((d, thumb)) = &mut self.confirm
+                        && *d == row.dir
+                    {
+                        let mut send = None;
+                        let mut close = None;
+                        update_panel(ui, row, thumb, rc.remaining, &mut send, &mut close);
+                        if let Some((d, thumb)) = send {
+                            actions.push(Action::Send(d, thumb));
+                        }
+                        if let Some(d) = close {
+                            actions.push(Action::ToggleConfirm(d));
+                        }
+                    }
+                    ui.separator();
+                }
+            });
+    }
+
+    /// A row's left side: its label, its plan and where its upload stands.
+    fn row_status_ui(&self, ui: &mut egui::Ui, row: &Row) {
+        let running = self.running.as_ref().filter(|r| r.dir == row.dir);
+        let queued = self.waiting.contains(&row.dir);
+        let held_until = self
+            .held
+            .iter()
+            .find(|h| h.dir == row.dir)
+            .map(Held::until_local);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(&row.label).color(theme::TEXT).strong());
+            if let Ok(p) = &row.plan {
+                let when = match &p.publish_local {
+                    Some(t) => format!("private, publishes {t}"),
+                    None => p.privacy.as_str().to_string(),
+                };
+                let thumb = if p.thumbnail.is_some() {
+                    "thumbnail"
+                } else {
+                    "no thumbnail"
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} \u{b7} {} \u{b7} {when} \u{b7} {thumb}",
+                        p.video.file_name().unwrap_or_default().to_string_lossy(),
+                        gb(p.size)
+                    ))
+                    .color(theme::TEXT_MUTED)
+                    .small(),
+                );
+                for w in &p.warnings {
+                    ui.label(RichText::new(w).color(theme::EV_LEVEL).small());
+                }
+            }
+            let (text, color) = if let Some(r) = running {
+                let total = r.total.load(Ordering::Relaxed);
+                let sent = r.sent.load(Ordering::Relaxed);
+                let pct = sent * 100 / total.max(1);
+                (
+                    format!("uploading {pct} % ({} of {})", gb(sent), gb(total)),
+                    theme::ACCENT,
+                )
+            } else if queued {
+                ("waiting to upload".to_string(), theme::TEXT_MUTED)
+            } else if let Some(t) = &held_until {
+                (
+                    format!("waiting for quota: uploads by itself after the reset ({t})"),
+                    theme::TEXT_MUTED,
+                )
+            } else if let Some(id) = &row.state.video_id {
+                let how = if row.state.linked_at.is_some() {
+                    "on YouTube"
+                } else {
+                    "uploaded"
+                };
+                let seen = row.state.remote.as_ref().map_or_else(String::new, |r| {
+                    format!(" ({}, {} views)", r.privacy, r.views)
+                });
+                match row.changes.as_ref().filter(|c| c.text.any()) {
+                    Some(c) => (
+                        format!(
+                            "{how} https://youtu.be/{id}{seen}; {} differs from YouTube",
+                            c.text.names().join(", ")
+                        ),
+                        theme::EV_LEVEL,
+                    ),
+                    None => (
+                        format!("{how} https://youtu.be/{id}{seen}"),
+                        theme::TEXT_MUTED,
+                    ),
+                }
+            } else if row.state.session.is_some() {
+                (
+                    format!(
+                        "stopped at {} %: Upload carries on",
+                        row.state.sent * 100 / row.state.size.max(1)
+                    ),
+                    theme::EV_LEVEL,
+                )
+            } else if let Err(e) = &row.plan {
+                (e.clone(), theme::EV_DEATH)
+            } else {
+                ("not uploaded".to_string(), theme::TEXT_MUTED)
+            };
+            ui.label(RichText::new(text).color(color).small());
+            if let Some((_, e)) = self.errors.iter().find(|(d, _)| *d == row.dir) {
+                ui.label(
+                    RichText::new(format!("last try: {e}"))
+                        .color(theme::EV_DEATH)
+                        .small(),
+                );
+            }
+        });
+    }
+
+    /// A row's right side: Cancel while it uploads, "Don't upload" while it
+    /// waits, "Update on YouTube…" once on YouTube, else Upload (or "Upload
+    /// after reset" short of quota) and "Start over" when it can.
+    fn row_buttons_ui(&self, ui: &mut egui::Ui, row: &Row, rc: RowCtx, actions: &mut Vec<Action>) {
+        let RowCtx {
+            connected,
+            busy,
+            remaining,
+            resets,
+        } = rc;
+        if self.running.as_ref().is_some_and(|r| r.dir == row.dir) {
+            if widgets::button(ui, "Cancel").clicked() {
+                actions.push(Action::Cancel);
+            }
+            return;
+        }
+        if self.waiting.contains(&row.dir) || self.held.iter().any(|h| h.dir == row.dir) {
+            if widgets::button(ui, "Don't upload").clicked() {
+                actions.push(Action::Unqueue(row.dir.clone()));
+            }
+            return;
+        }
+        if row.state.video_id.is_some() {
+            if self.pushing.as_ref().is_some_and(|(d, _)| *d == row.dir) {
+                ui.spinner();
+                return;
+            }
+            let why = if connected {
+                "Send the title, description, tags or thumbnail to the video"
+            } else {
+                "Connect to YouTube first"
+            };
+            if ui
+                .add_enabled(
+                    connected && !busy,
+                    egui::Button::new("Update on YouTube\u{2026}"),
+                )
+                .on_hover_text(why)
+                .on_disabled_hover_text(why)
+                .clicked()
+            {
+                actions.push(Action::ToggleConfirm(row.dir.clone()));
+            }
+            return;
+        }
+        let cost = row.plan.as_ref().map_or(0, |p| p.cost);
+        let resuming = row.state.session.is_some();
+        let ok = connected && row.plan.is_ok() && (resuming || remaining >= cost);
+        let why = if !connected {
+            "Connect to YouTube first".to_string()
+        } else if let Err(e) = &row.plan {
+            e.clone()
+        } else if !ok {
+            format!("Not enough quota today ({cost} units needed)")
+        } else {
+            format!("Costs {cost} units of today's quota")
+        };
+        if connected && row.plan.is_ok() && !ok {
+            // Not enough quota today: hold it for the reset.
+            let why = format!(
+                "Not enough quota today ({cost} units needed): it uploads by itself after the reset ({resets})"
+            );
+            if widgets::button(ui, "Upload after reset")
+                .on_hover_text(why)
+                .clicked()
+            {
+                actions.push(Action::Hold(row.dir.clone(), row.label.clone()));
+            }
+            return;
+        }
+        if ui
+            .add_enabled(ok, egui::Button::new("Upload"))
+            .on_hover_text(&why)
+            .on_disabled_hover_text(&why)
+            .clicked()
+        {
+            actions.push(Action::Upload(row.dir.clone()));
+        }
+        // The saved session was started with other
+        // settings: a new one (the old is dropped).
+        if self.restartable.contains(&row.dir)
+            && row.state.video_id.is_none()
+            && widgets::button(ui, "Start over")
+                .on_hover_text(
+                    "Upload from the start in a new session with the \
+                     current title, description, privacy and publish time \
+                     (the unfinished one is dropped; costs the upload's \
+                     quota again)",
+                )
+                .clicked()
+        {
+            actions.push(Action::StartOver(row.dir.clone()));
+        }
+    }
+
+    /// Carries out what the window's clicks asked for. Of each kind of
+    /// action only the frame's last click counts, and the kinds are done in
+    /// the order of `Action::rank`. "Start over" starts its own upload, so a
+    /// plain Upload of the same frame is dropped: one frame starts or queues
+    /// at most one upload.
+    fn dispatch(&mut self, mut actions: Vec<Action>) {
+        actions.reverse();
+        actions.sort_by_key(Action::rank);
+        actions.dedup_by_key(|a| a.rank());
+        if actions.iter().any(|a| matches!(a, Action::StartOver(_))) {
+            actions.retain(|a| !matches!(a, Action::Upload(_)));
+        }
+        for action in actions {
+            match action {
+                Action::Close => self.window = false,
+                Action::Connect => self.connect(),
+                Action::FindLinks => self.find_links(),
+                Action::RefreshLinked => self.refresh_linked(),
+                Action::DropLinks => self.proposals = None,
+                Action::SaveLinks(chosen) => self.save_links(chosen),
+                Action::ToggleConfirm(d) => {
+                    self.confirm = match &self.confirm {
+                        Some((open, _)) if *open == d => None,
+                        _ => Some((d, false)),
+                    };
+                }
+                Action::Send(d, thumb) => {
+                    self.confirm = None;
+                    self.push(d, thumb);
+                }
+                Action::Cancel => {
+                    if let Some(r) = &self.running {
+                        r.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+                Action::Unqueue(d) => {
+                    self.waiting.retain(|w| *w != d);
+                    self.after_render.retain(|(w, _, _)| *w != d);
+                    if self.held.iter().any(|h| h.dir == d) {
+                        self.held.retain(|h| h.dir != d);
+                        self.save_held();
+                    }
+                }
+                Action::Hold(d, label) => {
+                    self.hold(d, label, false);
+                }
+                Action::StartOver(d) => {
+                    self.restartable.retain(|x| *x != d);
+                    self.start_over = Some(d.clone());
+                    self.upload_or_wait(d);
+                }
+                Action::Upload(d) => self.upload_or_wait(d),
             }
         }
     }
+
+    /// Starts the upload of `dir`, or has it wait its turn behind the one
+    /// running (once).
+    fn upload_or_wait(&mut self, dir: PathBuf) {
+        if self.running.is_none() {
+            self.start(dir);
+        } else if !self.waiting.contains(&dir) {
+            self.waiting.push(dir);
+        }
+    }
+}
+
+/// What a click in the uploads window asks for: drawn first, then carried
+/// out by `YoutubeUi::dispatch`.
+#[derive(Debug)]
+enum Action {
+    /// The window was closed.
+    Close,
+    /// "Connect…": the sign-in in the browser.
+    Connect,
+    /// "Link published videos…".
+    FindLinks,
+    /// "Refresh from YouTube".
+    RefreshLinked,
+    /// Cancel under the matches.
+    DropLinks,
+    /// "Link n": the ticked matches.
+    SaveLinks(Vec<Proposal>),
+    /// "Update on YouTube…" or its Cancel: opens or closes the row's panel.
+    ToggleConfirm(PathBuf),
+    /// "Send to YouTube", with the thumbnail tick.
+    Send(PathBuf, bool),
+    /// Cancel of the running upload.
+    Cancel,
+    /// "Don't upload": out of the queue or the held ones.
+    Unqueue(PathBuf),
+    /// "Upload after reset", with the row's label.
+    Hold(PathBuf, String),
+    /// "Start over": the upload again in a new session.
+    StartOver(PathBuf),
+    /// "Upload".
+    Upload(PathBuf),
+}
+
+impl Action {
+    /// The order the kinds are carried out in, when one frame has several:
+    /// "Start over" before Upload, as both start an upload.
+    fn rank(&self) -> u8 {
+        match self {
+            Action::Close => 0,
+            Action::Connect => 1,
+            Action::FindLinks => 2,
+            Action::RefreshLinked => 3,
+            Action::DropLinks => 4,
+            Action::SaveLinks(_) => 5,
+            Action::ToggleConfirm(_) => 6,
+            Action::Send(..) => 7,
+            Action::Cancel => 8,
+            Action::Unqueue(_) => 9,
+            Action::Hold(..) => 10,
+            Action::StartOver(_) => 11,
+            Action::Upload(_) => 12,
+        }
+    }
+}
+
+/// The window-wide state each row's buttons depend on.
+#[derive(Clone, Copy)]
+struct RowCtx<'a> {
+    connected: bool,
+    busy: bool,
+    remaining: u32,
+    resets: &'a str,
 }
 
 /// The first line where `local` and `remote` differ, shortened.
@@ -1441,5 +1601,105 @@ mod tests {
         }
         assert!(later.held.is_empty());
         assert_eq!(later.errors.len(), 1);
+    }
+    /// A running upload that does not end by itself, with its cancel flag.
+    fn running(ui: &mut YoutubeUi, dir: &std::path::Path) -> Arc<AtomicBool> {
+        let (tx, rx) = channel();
+        std::mem::forget(tx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        ui.running = Some(Running {
+            dir: dir.to_owned(),
+            label: "running".into(),
+            unscheduled: false,
+            sent: Arc::default(),
+            total: Arc::default(),
+            cancel: cancel.clone(),
+            rx,
+        });
+        cancel
+    }
+
+    #[test]
+    fn a_single_click_never_starts_the_same_upload_twice() {
+        let cfg = tempfile::tempdir().unwrap();
+        let mut ui = YoutubeUi::default();
+        ui.use_for_test(Files::in_dir(cfg.path()), cfg.path().join("library"));
+        let (a, b) = (cfg.path().join("a"), cfg.path().join("b"));
+        let cancel = running(&mut ui, &a);
+
+        // Behind the running one, it waits its turn once, also when asked
+        // again.
+        ui.dispatch(vec![Action::Upload(b.clone())]);
+        ui.dispatch(vec![Action::Upload(b.clone())]);
+        assert_eq!(ui.waiting, vec![b.clone()]);
+
+        // "Start over" and Upload in one frame: one new session, queued once.
+        ui.waiting.clear();
+        ui.restartable = vec![b.clone()];
+        ui.dispatch(vec![
+            Action::Upload(b.clone()),
+            Action::StartOver(b.clone()),
+        ]);
+        assert_eq!(ui.waiting, vec![b.clone()]);
+        assert_eq!(ui.start_over.as_ref(), Some(&b));
+        assert!(ui.restartable.is_empty());
+
+        // Cancel only flags the running upload; the queue stays.
+        ui.dispatch(vec![Action::Cancel]);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert_eq!(ui.uploads_for_test(), (Some(a.clone()), vec![b.clone()]));
+
+        // With nothing running, the restart starts at once (it fails
+        // without a sign-in, before any network) and uses its new session.
+        ui.running = None;
+        ui.waiting.clear();
+        ui.restartable = vec![b.clone()];
+        ui.dispatch(vec![
+            Action::StartOver(b.clone()),
+            Action::Upload(b.clone()),
+        ]);
+        assert_eq!(ui.uploads_for_test(), (Some(b.clone()), vec![]));
+        assert!(ui.start_over.is_none(), "taken by the upload it started");
+        let t = Instant::now();
+        while ui.running.is_some() {
+            assert!(t.elapsed() < Duration::from_secs(20), "upload did not end");
+            std::thread::sleep(Duration::from_millis(20));
+            ui.poll(&mut YoutubeOut::default());
+        }
+        assert!(ui.waiting.is_empty());
+    }
+
+    #[test]
+    fn held_uploads_and_the_update_panel_follow_their_clicks() {
+        let cfg = tempfile::tempdir().unwrap();
+        let files = Files::in_dir(cfg.path());
+        let mut ui = YoutubeUi::default();
+        ui.use_for_test(files.clone(), cfg.path().join("library"));
+        let a = cfg.path().join("a");
+
+        // "Upload after reset" holds and saves it; "Don't upload" lets go.
+        ui.dispatch(vec![Action::Hold(a.clone(), "A #1".into())]);
+        assert_eq!(held::load(&files.held).len(), 1);
+        assert!(ui.running.is_none() && ui.waiting.is_empty());
+        ui.dispatch(vec![Action::Unqueue(a.clone())]);
+        assert!(ui.held.is_empty());
+        assert!(held::load(&files.held).is_empty());
+
+        // "Update on YouTube…" opens the panel and closes it again; its
+        // Cancel in the same frame as the button counts once.
+        ui.dispatch(vec![Action::ToggleConfirm(a.clone())]);
+        assert_eq!(ui.confirm, Some((a.clone(), false)));
+        ui.dispatch(vec![Action::ToggleConfirm(a.clone())]);
+        assert_eq!(ui.confirm, None);
+        ui.dispatch(vec![
+            Action::ToggleConfirm(a.clone()),
+            Action::ToggleConfirm(a.clone()),
+        ]);
+        assert_eq!(ui.confirm, Some((a.clone(), false)));
+
+        // Closing the window.
+        ui.window = true;
+        ui.dispatch(vec![Action::Close]);
+        assert!(!ui.window);
     }
 }
