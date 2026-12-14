@@ -638,6 +638,52 @@ fn episodes_are_queued_from_the_series_page() {
     assert_eq!(e2.state, crate::render_queue::State::Waiting);
 }
 
+/// An export of a range of episode 1 neither renders it nor becomes the
+/// series' settings with its range: Queue unrendered puts both episodes in
+/// the queue, and both render whole.
+#[test]
+fn a_range_export_leaves_the_series_unrendered() {
+    use crate::render_queue as rq;
+    use vodsmith_core::io::ProjectPaths;
+    use vodsmith_core::time::{Ns, Range};
+    // The series' settings go in the test config, as the editor's do.
+    vodsmith_media::dirs::isolate_for_tests();
+    let (t, root) = library();
+    let qdir = t.path().join("queue");
+    let ep = |n: u32| root.join(format!("brightvale/episodes/ep00{n}"));
+    // Both in the series, edited when they were before.
+    for (n, hours) in [(1, 50), (2, 30)] {
+        let paths = ProjectPaths::new(ep(n));
+        let mut p = vodsmith_core::io::load(&paths).unwrap();
+        p.metadata.series = Some("brightvale".into());
+        p.metadata.episode = Some(n);
+        vodsmith_core::io::save(&p, &paths).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(paths.project_file())
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(hours * HOUR))
+            .unwrap();
+    }
+    let a = vodsmith_core::io::load(&ProjectPaths::new(ep(1))).unwrap();
+    let mut request = rq::request_for_episode(&a, &ep(1));
+    request.range = Some(Range::new(Ns(0), Ns(1_000_000_000)));
+    rq::record_export(&a, &ep(1), request);
+
+    let mut ed = Editor::on_start_screen();
+    ed.app_mut().render_queue_mut().use_dir_for_test(qdir);
+    ed.app_mut().use_library_for_test(root.clone());
+    wait_for_scan(&mut ed);
+    ed.click(BRIGHTVALE);
+    ed.wait_for_label("Queue unrendered");
+    ed.click("Queue unrendered");
+    let entries = ed.app_mut().render_queue_mut().entries_for_test();
+    assert_eq!(entries.len(), 2, "neither episode is rendered: {entries:?}");
+    for e in &entries {
+        assert_eq!(e.request.range, None, "{:?} renders whole", e.project_dir);
+    }
+}
+
 /// A rendered episode has a check on its card (green as rendered, grey
 /// when it was edited after the render); the others have none.
 #[test]

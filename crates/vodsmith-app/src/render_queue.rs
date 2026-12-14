@@ -898,6 +898,46 @@ mod tests {
         assert_eq!(r.target_lufs(), Some(DEFAULT_LUFS));
     }
 
+    /// An export of a range does not render the episode: it is recorded
+    /// apart, so the whole render stays the one to upload and to queue
+    /// again, and alone it leaves the episode unrendered.
+    #[test]
+    fn a_range_export_is_recorded_apart_from_the_whole_video() {
+        use vodsmith_api::youtube::upload::rendered_video;
+        let range = Some(vodsmith_core::time::Range::new(
+            vodsmith_core::time::Ns(0),
+            vodsmith_core::time::Ns(1_000_000_000),
+        ));
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        std::fs::create_dir_all(dir.join(".vodsmith")).unwrap();
+        let p = project(3);
+        record_export(
+            &p,
+            dir,
+            QueuedRequest {
+                range,
+                ..request("/o/excerpt.mp4")
+            },
+        );
+        assert!(!is_rendered(&p, dir), "an excerpt alone is not a render");
+        assert_eq!(rendered_video(dir), None, "nothing to upload");
+        assert_eq!(request_for_episode(&p, dir).range, None);
+
+        record_export(&p, dir, request("/o/whole.mp4"));
+        record_export(
+            &p,
+            dir,
+            QueuedRequest {
+                range,
+                ..request("/o/excerpt.mp4")
+            },
+        );
+        assert!(is_rendered(&p, dir));
+        assert_eq!(rendered_video(dir), Some(PathBuf::from("/o/whole.mp4")));
+        assert_eq!(request_for_episode(&p, dir).range, None);
+    }
+
     #[test]
     fn entries_survive_a_reload_with_their_snapshot() {
         let t = tempfile::tempdir().unwrap();
@@ -1453,7 +1493,8 @@ pub fn status_entries(entries: &[Entry]) -> Vec<serde_json::Value> {
 /// What a project's last finished export was, in
 /// `.vodsmith/last-export.json`: its settings, so the library can queue it
 /// again the same way, and the revision it rendered, so "unrendered" means
-/// changed since.
+/// changed since. An export of a range goes in `last-range-export.json`
+/// instead, so it leaves the episode unrendered.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LastExport {
     pub request: QueuedRequest,
@@ -1465,7 +1506,7 @@ pub struct LastExport {
 fn last_export_path(project_dir: &Path) -> PathBuf {
     ProjectPaths::new(project_dir)
         .state_dir()
-        .join("last-export.json")
+        .join(vodsmith_media::gallery::LAST_EXPORT_FILE)
 }
 
 pub fn last_export(project_dir: &Path) -> Option<LastExport> {
@@ -1485,21 +1526,32 @@ fn series_defaults() -> std::collections::BTreeMap<String, QueuedRequest> {
 }
 
 /// After an export finished: remembers its settings for the project and
-/// its series. Failing to write is only logged.
+/// its series. An export of a range is recorded apart from the whole
+/// video's, and the series keeps its settings without the range. Failing
+/// to write is only logged.
 pub fn record_export(project: &Project, project_dir: &Path, request: QueuedRequest) {
+    let path = match request.range {
+        Some(_) => ProjectPaths::new(project_dir)
+            .state_dir()
+            .join(vodsmith_media::gallery::LAST_RANGE_EXPORT_FILE),
+        None => last_export_path(project_dir),
+    };
     let last = LastExport {
         request: request.clone(),
         revision: project.revision,
         at: now(),
     };
     let write = || -> Result<()> {
-        write_atomic(
-            &last_export_path(project_dir),
-            &serde_json::to_vec_pretty(&last)?,
-        )?;
+        write_atomic(&path, &serde_json::to_vec_pretty(&last)?)?;
         if let (Some(series), Some(path)) = (&project.metadata.series, series_defaults_path()) {
             let mut all = series_defaults();
-            all.insert(series.clone(), request);
+            all.insert(
+                series.clone(),
+                QueuedRequest {
+                    range: None,
+                    ..request
+                },
+            );
             write_atomic(&path, &serde_json::to_vec_pretty(&all)?)?;
         }
         Ok(())
@@ -1518,7 +1570,8 @@ pub fn is_rendered(project: &Project, project_dir: &Path) -> bool {
 
 /// How to queue an episode from the library: its last export's settings,
 /// else its series', else the first preset; the output follows the export
-/// folder.
+/// folder, and the whole video renders (settings saved before range exports
+/// were kept apart may hold a range).
 pub fn request_for_episode(project: &Project, project_dir: &Path) -> QueuedRequest {
     let paths = ProjectPaths::new(project_dir);
     let out = crate::export::default_output(&paths, &project.metadata);
@@ -1527,7 +1580,11 @@ pub fn request_for_episode(project: &Project, project_dir: &Path) -> QueuedReque
         series_defaults().remove(series)
     });
     match remembered {
-        Some(r) => QueuedRequest { out, ..r },
+        Some(r) => QueuedRequest {
+            out,
+            range: None,
+            ..r
+        },
         None => QueuedRequest {
             preset: crate::export::default_preset(),
             out,
