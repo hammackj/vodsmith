@@ -59,7 +59,9 @@ mod run {
 }
 
 /// Queues a transcript job for a just-ingested asset once its proxy exists.
-/// `Ok(None)`: nothing to do (feature off, or no mic stream).
+/// `Ok(None)`: nothing to do (feature off, no model installed, or no mic
+/// stream). Without a model this stays quiet, like the periodic automatic
+/// transcription; the Transcribe button says what is missing.
 pub fn auto_submit(
     jobs: &vodsmith_media::jobs::JobQueue,
     db: &CacheDb,
@@ -67,6 +69,10 @@ pub fn auto_submit(
     asset: &Asset,
 ) -> Result<Option<vodsmith_media::jobs::JobId>, String> {
     if !BUILT_IN {
+        return Ok(None);
+    }
+    if let Err(e) = vodsmith_media::transcribing::pick_model(paths, None) {
+        tracing::info!("not transcribing {}: {e}", asset.path.display());
         return Ok(None);
     }
     run::submit(jobs, db, paths, asset)
