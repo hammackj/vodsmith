@@ -1,0 +1,117 @@
+name: Release
+
+# A tag such as v0.2.0 builds the AppImage and publishes a GitHub release
+# with it; the app's updater and AppImageUpdate fetch from there. A pull
+# request that changes the packaging, or a run by hand (Actions > Release >
+# Run workflow), builds the AppImage as a workflow artifact and releases
+# nothing.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GST_VERSION: "1.28.9"
+  GST_PREFIX: /opt/vodsmith-gst
+
+jobs:
+  appimage:
+    name: AppImage
+    # Ubuntu 24.04's glibc (2.39) is the oldest the AppImage runs on.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the crate version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          want="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          [[ "$GITHUB_REF_NAME" == "$want" ]] || { echo "tag $GITHUB_REF_NAME, Cargo.toml says $want"; exit 1; }
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake clang libclang-dev git curl \
+            ninja-build flex bison nasm python3-pip file desktop-file-utils \
+            libglib2.0-dev liborc-0.4-dev libpango1.0-dev libpulse-dev \
+            libjpeg-dev libpng-dev libx264-dev libx265-dev libva-dev libdrm-dev \
+            libsoundtouch-dev libwebrtc-audio-processing-dev frei0r-plugins-dev \
+            frei0r-plugins libavcodec-dev libavformat-dev libavutil-dev \
+            libavfilter-dev libswresample-dev libswscale-dev ffmpeg \
+            libxkbcommon-dev libwayland-dev libfontconfig-dev libfuse2t64
+          pip3 install --user --break-system-packages 'meson>=1.4'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache GStreamer
+        id: gst-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.GST_PREFIX }}
+          key: gst-${{ env.GST_VERSION }}-${{ hashFiles('packaging/appimage/build-gstreamer.sh') }}
+
+      - name: Build GStreamer ${{ env.GST_VERSION }}
+        if: steps.gst-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p "$GST_PREFIX" && sudo chown "$USER" "$GST_PREFIX"
+          packaging/appimage/build-gstreamer.sh "$GST_PREFIX" "$GST_VERSION"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: appimage
+
+      - name: Build the AppImage
+        run: packaging/appimage/build-appimage.sh "$GST_PREFIX" "$RUNNER_TEMP/out"
+
+      # The image's own GStreamer must find every element the app uses.
+      - name: Check the bundled plugins
+        run: |
+          cd "$RUNNER_TEMP/out"
+          img=$(ls VODsmith-*-x86_64.AppImage)
+          ./"$img" --appimage-extract >/dev/null
+          export GST_PLUGIN_SYSTEM_PATH_1_0="$PWD/squashfs-root/usr/lib/gstreamer-1.0"
+          export GST_PLUGIN_SCANNER_1_0="$PWD/squashfs-root/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+          export GST_REGISTRY_1_0="$RUNNER_TEMP/registry.bin"
+          export FREI0R_PATH="$PWD/squashfs-root/usr/lib/frei0r-1"
+          inspect=squashfs-root/usr/bin/gst-inspect-1.0
+          missing=0
+          for e in nlecomposition compositor audiomixer x264enc x265enc nvh264enc \
+            webrtcdsp pitch spectrum audiodynamic textoverlay jpegenc pngenc qtmux \
+            mp4mux qtdemux h264parse wavenc videocrop alpha gamma videobalance \
+            imagefreeze scaletempo pulsesink avdec_h264 avdec_dnxhd \
+            frei0r-filter-tint0r frei0r-filter-alphaspot frei0r-filter-pixeliz0r; do
+            if ! "$inspect" --exists "$e"; then
+              # nvh264enc registers only where an NVIDIA GPU is present.
+              if [[ "$e" == nv* ]] && "$inspect" nvcodec >/dev/null 2>&1; then continue; fi
+              echo "missing: $e"; missing=1
+            fi
+          done
+          "$inspect" --version | head -1
+          squashfs-root/usr/bin/vodsmith --version
+          rm -rf squashfs-root
+          exit $missing
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: ${{ runner.temp }}/out/*
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "VODsmith ${GITHUB_REF_NAME#v}" "$RUNNER_TEMP"/out/*
