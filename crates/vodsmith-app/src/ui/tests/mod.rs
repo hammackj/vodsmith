@@ -68,6 +68,11 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// it); [`TIMEOUT`] is too short for that. Passing tests wait no longer.
 pub const KRITA_TIMEOUT: Duration = Duration::from_secs(240);
 
+/// How long a step that draws or renders media may take (an outro's credit
+/// roll frames, say): seconds alone, far more on a shared CI runner with the
+/// rest of the suite beside it. Passing tests wait no longer.
+pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Initialises GStreamer the way the app does (GES first, once). Tests that
 /// reach `gst::init` through the media crate call this first, or a probe on
 /// one test thread can deadlock against the engine's `ges::init` on another.
@@ -385,6 +390,14 @@ impl Editor {
     /// ([`KRITA_TIMEOUT`]).
     pub fn settle_krita(&mut self, what: &str, done: impl FnMut(&VodsmithApp) -> bool) {
         if let Err(e) = self.try_settle_for(KRITA_TIMEOUT, done) {
+            panic!("timed out waiting for: {what} ({e})");
+        }
+    }
+
+    /// [`Editor::settle`] for a step that draws or renders media
+    /// ([`MEDIA_TIMEOUT`]).
+    pub fn settle_media(&mut self, what: &str, done: impl FnMut(&VodsmithApp) -> bool) {
+        if let Err(e) = self.try_settle_for(MEDIA_TIMEOUT, done) {
             panic!("timed out waiting for: {what} ({e})");
         }
     }

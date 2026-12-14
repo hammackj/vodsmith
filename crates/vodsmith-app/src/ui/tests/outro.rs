@@ -47,7 +47,7 @@ fn a_new_outro_gets_a_card_and_page_and_renders_for_its_game() {
         vec!["eq".into()],
         csv.clone(),
     );
-    ed.settle("the outro is made and its page shown", |a| {
+    ed.settle_media("the outro is made and its page shown", |a| {
         !a.outro_busy()
             && !a.gallery().scanning()
             && a.gallery()
