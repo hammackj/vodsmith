@@ -39,7 +39,7 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
             gstreamer1.0-libav frei0r-plugins ffmpeg \
-            libxkbcommon-dev libwayland-dev
+            libxkbcommon-dev libwayland-dev libfontconfig-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
