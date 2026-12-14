@@ -2,17 +2,19 @@
 # Installs a desktop launcher for the release build: icons in the hicolor
 # theme, vodsmith.desktop in the applications menu and on the desktop.
 # The launcher runs target/release/vodsmith from this checkout, so rebuild
-# (see README) to update the app. Re-running this script is safe.
+# (see README) to update the app, or the program given as the first
+# argument (scripts/install-appimage.sh passes the AppImage). Re-running
+# this script is safe.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-bin="$root/target/release/vodsmith"
+bin="$(realpath "${1:-$root/target/release/vodsmith}")"
 svg="$root/crates/vodsmith-app/assets/icon/vodsmith.svg"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 
 if [[ ! -x "$bin" ]]; then
-  echo "no release build at $bin; build it first (cargo build --release)" >&2
+  echo "no program at $bin; build it first (cargo build --release)" >&2
   exit 1
 fi
 
