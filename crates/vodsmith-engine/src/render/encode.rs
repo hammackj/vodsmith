@@ -154,9 +154,20 @@ pub(super) fn encode(
         .map_err(|e| EngineError::Render(format!("output path: {e}")))?;
     pipeline.set_render_settings(&uri, &container)?;
     pipeline.set_mode(ges::PipelineFlags::RENDER)?;
+    let updating = crate::player::track_updates(&pipeline);
 
     shared.set_stage(RenderStage::Encoding);
     let result = run_to_eos(&pipeline, enc, shared);
+    // As the player does (see its module docs): going to NULL while a
+    // composition is still in a stack update (preroll, or the one at EOS)
+    // can crash GES's task thread, so let it settle first, bounded.
+    if !crate::player::settle_for_teardown(
+        pipeline.upcast_ref(),
+        &updating,
+        crate::player::UNLOAD_SETTLE,
+    ) {
+        tracing::warn!("render pipeline did not settle; tearing it down anyway");
+    }
     let _ = pipeline.set_state(gst::State::Null);
     result
 }

@@ -235,7 +235,7 @@ const LOOP_POLL: Duration = Duration::from_millis(4);
 /// How long [`State::unload`] waits for the pipeline to settle before going
 /// to NULL anyway. Below [`SHUTDOWN_TIMEOUT`], so a drop still joins the
 /// engine thread when the pipeline never settles.
-const UNLOAD_SETTLE: Duration = Duration::from_millis(1500);
+pub(crate) const UNLOAD_SETTLE: Duration = Duration::from_millis(1500);
 /// The same wait when rebuilding a pipeline known to be wedged (a seek was
 /// rejected or never landed): its pending state change will not finish, so
 /// only a short grace for a stack update in progress.
@@ -245,12 +245,51 @@ const UNLOAD_SETTLE_WEDGED: Duration = Duration::from_millis(250);
 /// the `NleCompositionStartUpdate` / `NleCompositionUpdateDone` element
 /// messages (posted from the composition's task thread around initialise,
 /// commit and EOS updates; GES turns the seek ones into ASYNC_START/DONE).
-type Updating = Arc<Mutex<HashSet<String>>>;
+pub(crate) type Updating = Arc<Mutex<HashSet<String>>>;
+
+/// Records a composition stack update starting or ending in `updating`, if
+/// the element message `e` (of `msg`) is one.
+fn note_update(msg: &gst::Message, e: &gst::message::Element, updating: &Updating) {
+    let start = match e.structure().map(|s| s.name().as_str()) {
+        Some("NleCompositionStartUpdate") => true,
+        Some("NleCompositionUpdateDone") => false,
+        _ => return,
+    };
+    let comp = msg.src().map(|s| s.name().to_string()).unwrap_or_default();
+    let mut u = updating.lock().unwrap_or_else(|e| e.into_inner());
+    if start {
+        u.insert(comp);
+    } else {
+        u.remove(&comp);
+    }
+}
+
+/// Tracks `pipeline`'s composition stack updates for
+/// [`settle_for_teardown`], from a bus sync handler that passes every
+/// message on (for a caller that reads the bus itself, like the render).
+pub(crate) fn track_updates(pipeline: &ges::Pipeline) -> Updating {
+    let updating = Updating::default();
+    let u = updating.clone();
+    pipeline
+        .bus()
+        .expect("pipeline has a bus")
+        .set_sync_handler(move |_, msg| {
+            if let gst::MessageView::Element(e) = msg.view() {
+                note_update(msg, e, &u);
+            }
+            gst::BusSyncReply::Pass
+        });
+    updating
+}
 
 /// Waits, at most `bound`, until tearing `pipeline` down cannot race a
 /// composition's task thread (see the module docs): no state change pending
 /// and no stack update in progress. Returns false if it gave up.
-fn settle_for_teardown(pipeline: &gst::Element, updating: &Updating, bound: Duration) -> bool {
+pub(crate) fn settle_for_teardown(
+    pipeline: &gst::Element,
+    updating: &Updating,
+    bound: Duration,
+) -> bool {
     let deadline = Instant::now() + bound;
     let (res, _, pending) = pipeline.state(clock(Ns(bound.as_nanos() as i64)));
     // A failed state change (an error) is settled: nothing is in progress.
@@ -377,18 +416,7 @@ impl State {
                             meter.push(level);
                             return gst::BusSyncReply::Drop;
                         }
-                        let start = match e.structure().map(|s| s.name().as_str()) {
-                            Some("NleCompositionStartUpdate") => true,
-                            Some("NleCompositionUpdateDone") => false,
-                            _ => return gst::BusSyncReply::Drop,
-                        };
-                        let comp = msg.src().map(|s| s.name().to_string()).unwrap_or_default();
-                        let mut u = updating.lock().unwrap_or_else(|e| e.into_inner());
-                        if start {
-                            u.insert(comp);
-                        } else {
-                            u.remove(&comp);
-                        }
+                        note_update(msg, e, &updating);
                     }
                     _ => {}
                 }
