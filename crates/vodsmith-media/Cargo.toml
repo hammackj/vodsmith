@@ -1,0 +1,64 @@
+[package]
+name = "vodsmith-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "VODsmith media analysis: probing, proxies, transcripts, silence and scene detection"
+publish.workspace = true
+
+[dependencies]
+vodsmith-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+directories.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+gst.workspace = true
+gst-app.workspace = true
+gst-pbutils.workspace = true
+sha2 = "0.10"
+# The local UTC offset for game-log timestamps (already in the tree via
+# vodsmith-api).
+jiff = "1"
+# Reading and rewriting Krita .kra files; a .kra is a ZIP.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# Logo validation and previews; the decoders are PNG, JPEG and WebP only.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Font checks for series assets and text rendering.
+ab_glyph = "0.2"
+# Family and style names from the font name table (ab_glyph has no name API);
+# the version ab_glyph itself uses.
+read-fonts = { version = "0.41", default-features = false, features = ["std"] }
+# EverQuest and EverQuest Legends log parser (feature `eq-logs`, off by
+# default): Norrlog's library crate (MIT), pinned to a commit.
+norrlog-core = { git = "https://github.com/hammackj/norrlog", rev = "891c46ccd39a5fa1e1e7f1cafef804ff93a688fd", optional = true }
+# Sound cues (dings): FFT cross-correlation against a learned clip.
+realfft = "3.5"
+# Needs cmake (and a C++ toolchain) to build whisper.cpp; see docs/decisions/0004-whisper.md.
+whisper-rs = { version = "0.16", features = ["tracing_backend"], optional = true }
+
+[features]
+# EverQuest / EverQuest Legends log import through Norrlog. Off by default
+# (it pulls a git dependency). See docs/guide.md.
+eq-logs = ["dep:norrlog-core"]
+# Synthetic-signal readers and fixture discovery for tests (see scripts/gen-fixtures.sh).
+testsupport = []
+# Transcription job. Off by default so a fresh checkout builds without cmake.
+whisper = ["dep:whisper-rs"]
+# Same, with the CUDA backend (needs the `cuda` package; see decision 0004).
+whisper-cuda = ["whisper", "whisper-rs/cuda"]
+
+[dev-dependencies]
+# Self dev-dependency so this crate's own tests always get `testsupport`.
+vodsmith-media = { path = ".", features = ["testsupport"] }
+tempfile.workspace = true
+vodsmith-core = { workspace = true, features = ["testutil"] }
+
+[lints]
+workspace = true

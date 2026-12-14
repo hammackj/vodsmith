@@ -1,0 +1,36 @@
+[package]
+name = "vodsmith-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "VODsmith playback and render engine on GStreamer Editing Services"
+publish.workspace = true
+
+[dependencies]
+vodsmith-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+gst.workspace = true
+gst-app.workspace = true
+gst-video.workspace = true
+gst-controller.workspace = true
+gst-pbutils.workspace = true
+ges.workspace = true
+
+[dev-dependencies]
+vodsmith-core = { workspace = true, features = ["testutil"] }
+vodsmith-media = { workspace = true, features = ["testsupport"] }
+tempfile.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+tracing-subscriber.workspace = true
+
+# The engine is the only crate allowed `unsafe` (CONTRIBUTING.md), so it warns
+# instead of denying; every use needs a comment explaining why.
+[lints.rust]
+unsafe_code = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

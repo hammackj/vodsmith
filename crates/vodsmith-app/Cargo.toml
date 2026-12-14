@@ -1,0 +1,64 @@
+[package]
+name = "vodsmith-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "VODsmith: a Linux video editor for gameplay videos, with an agent-friendly CLI and MCP server"
+publish.workspace = true
+
+[[bin]]
+name = "vodsmith"
+path = "src/main.rs"
+
+[dependencies]
+vodsmith-core.workspace = true
+vodsmith-media.workspace = true
+vodsmith-engine.workspace = true
+vodsmith-api.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indicatif.workspace = true
+tokio.workspace = true
+eframe.workspace = true
+# Only to ask eframe's event loop for X11 (file drops; see ui::use_x11). The
+# version eframe uses, so nothing new is built.
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+egui.workspace = true
+rfd.workspace = true
+# Thumbnail layout editor and the small test logos.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# statvfs: the free space on a render's drive.
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+vodsmith-core = { workspace = true, features = ["testutil"] }
+vodsmith-media = { workspace = true, features = ["testsupport"] }
+tempfile.workspace = true
+egui_kittest = "0.37.0"
+
+[features]
+# Transcription (whisper.cpp). Off by default: building it needs cmake, and the
+# CUDA variant needs the `cuda` package. See README.md.
+transcribe = ["vodsmith-media/whisper"]
+transcribe-cuda = ["transcribe", "vodsmith-media/whisper-cuda"]
+# The Nox board sync: `vodsmith nox`, the Tasks window's Nox
+# section and the card updates. Off by default; see docs/guide.md.
+nox = ["vodsmith-api/nox"]
+# EverQuest / EverQuest Legends game log import (`vodsmith logs`, attaching a
+# log in the editor), parsed by Norrlog (a git dependency). Off by default.
+# See docs/guide.md.
+eq-logs = ["vodsmith-media/eq-logs"]
+# The editor's `VODSMITH_DEV_*` debug hooks (scripted edits, injected pointer
+# events, screenshots) in a release build. Debug builds always have them.
+dev-hooks = []
+
+[lints]
+workspace = true

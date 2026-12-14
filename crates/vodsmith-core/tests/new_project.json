@@ -1,0 +1,76 @@
+{
+  "schema_version": 9,
+  "revision": 0,
+  "settings": {
+    "fps": {
+      "num": 60,
+      "den": 1
+    },
+    "width": 1920,
+    "height": 1080,
+    "sample_rate": 48000,
+    "explicit": false,
+    "proxy_codec": "h264"
+  },
+  "assets": [],
+  "tracks": [
+    {
+      "id": 1,
+      "kind": "video",
+      "name": "V1 Gameplay",
+      "role": null,
+      "muted": false,
+      "solo": false,
+      "gain": 1.0
+    },
+    {
+      "id": 2,
+      "kind": "overlay",
+      "name": "O1 Overlay",
+      "role": null,
+      "muted": false,
+      "solo": false,
+      "gain": 1.0
+    },
+    {
+      "id": 3,
+      "kind": "audio",
+      "name": "A1 Mic",
+      "role": "mic",
+      "muted": false,
+      "solo": false,
+      "gain": 1.0
+    },
+    {
+      "id": 4,
+      "kind": "audio",
+      "name": "A2 Game",
+      "role": "game",
+      "muted": false,
+      "solo": false,
+      "gain": 1.0
+    }
+  ],
+  "clips": [],
+  "markers": [],
+  "suggested_cuts": [],
+  "logs": [],
+  "transitions": [],
+  "shorts": [],
+  "effects": [],
+  "speech": [],
+  "bookends": {
+    "intro": [],
+    "outro": [],
+    "transition": null
+  },
+  "metadata": {
+    "title": "",
+    "description": "",
+    "tags": [],
+    "series": null,
+    "episode": null,
+    "subtitle": null
+  },
+  "next_id": 5
+}

@@ -1,0 +1,48 @@
+[package]
+name = "vodsmith-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Local HTTP and MCP server that lets agents edit a live VODsmith project"
+publish.workspace = true
+
+[dependencies]
+# YouTube uploads and the optional Nox board sync (blocking, on their own
+# threads, never on the runtime).
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+vodsmith-core.workspace = true
+vodsmith-media.workspace = true
+axum.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
+schemars = "1"
+# YouTube uploads: PKCE sign-in, the publish time in UTC, the quota day.
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+url = "2"
+jiff = "1"
+tracing.workspace = true
+
+[features]
+# The Nox board sync: video cards on a self-hosted Nox board. Off
+# by default; see the guide's "Nox board" section.
+nox = []
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+vodsmith-core = { workspace = true, features = ["testutil"] }
+http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

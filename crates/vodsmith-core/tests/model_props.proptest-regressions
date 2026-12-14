@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8de82d228531eaca1c81d5272211ca7bbb46b64384da46b8dea58c4041fee87e # shrinks to project = ProjectSpec { rate: 0, assets: [(0, false)], groups: [GroupSpec { asset: 0, gap: 0, dur: 10, src_secs: 0, a1: false, a2: false, link: false }], overlay: None }, ops = [Cmd(Batch([AddMarker(288, false, false)]), false), Cmd(Move(0, 0, 0), false), Cmd(RippleDelete(235, 10), false), Cmd(MoveMarker(0, 0), false), Undo]
+cc 24e3569e79a1e9264e7ce44dd5f134e45e8a23ce975215a595efe5dce77d5649 # shrinks to project = ProjectSpec { rate: 0, assets: [(0, true)], groups: [GroupSpec { asset: 0, gap: 0, dur: 10, src_secs: 0, a1: false, a2: false, link: false }, GroupSpec { asset: 0, gap: 0, dur: 10, src_secs: 0, a1: false, a2: true, link: true }, GroupSpec { asset: 0, gap: 9, dur: 10, src_secs: 0, a1: true, a2: true, link: false }], overlay: Some((0, 10)) }, ops = [Cmd(Batch([Trim(28, false, 1, true), ReplaceClips(127, 0)]), false)]
+cc fcb8d9e584531684ba46f09c6d162b605b080da9f3350beb03cf03e71d50d385 # shrinks to project = ProjectSpec { rate: 0, assets: [(0, false)], groups: [GroupSpec { asset: 0, gap: 0, dur: 10, src_secs: 0, a1: false, a2: false, link: false }], overlay: None }, ops = [Cmd(RippleDeleteClips(0, 0), false), Cmd(RemoveAsset(0), false), Cmd(Batch([InsertClip(0, 0, 1)]), false)]
+cc 38ecbff6862c99a730deb253bdef7aff892e09d7eb94e68e848bde2fecc05b6d # shrinks to project = ProjectSpec { rate: 0, assets: [(0, false)], groups: [GroupSpec { asset: 0, gap: 0, dur: 86, src_secs: 0, a1: false, a2: false, link: false }, GroupSpec { asset: 0, gap: 0, dur: 10, src_secs: 1, a1: false, a2: false, link: false }], overlay: None, markers: [(0, false)] }, ops = [Cmd(AddTransition(0, false, 1), false), Cmd(RippleDeleteClips(0, 0), false)]

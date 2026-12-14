@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Tests that open dialogs, notifications or launch programs skip them.
+  VODSMITH_NO_DESKTOP: "1"
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  check:
+    name: clippy and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libges-1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav frei0r-plugins ffmpeg \
+            libxkbcommon-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Tests that need the synthetic clips from scripts/gen-fixtures.sh,
+      # an NVENC encoder or Krita print "skipping: ..." and pass without
+      # them. Fixtures are not generated here yet: a few engine playback
+      # tests (player_scrub*, player_seek*) are timing-sensitive and flaky
+      # on shared runners.
+      - name: Tests
+        run: |
+          T=$(mktemp -d)
+          mkdir -p "$T/cfg" "$T/cl" "$T/lib" "$T/run" "$T/cache"
+          chmod 700 "$T/run"
+          export XDG_CONFIG_HOME="$T/cfg" VODSMITH_CONFIG_DIR="$T/cl" \
+            VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
+            XDG_CACHE_HOME="$T/cache"
+          cargo test --workspace --locked
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          # Features and target come from deny.toml.
+          command: check

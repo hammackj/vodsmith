@@ -1,0 +1,30 @@
+[package]
+name = "vodsmith-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "VODsmith timeline model, edit commands, undo journal and project files"
+publish.workspace = true
+
+[features]
+# Test builders (`vodsmith_core::testutil`) for other crates' tests:
+# `vodsmith-core = { workspace = true, features = ["testutil"] }` in dev-dependencies.
+testutil = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Integration tests use the builders in `testutil`.
+vodsmith-core = { path = ".", features = ["testutil"] }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

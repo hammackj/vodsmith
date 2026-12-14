@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- VODsmith app icon: a hammer striking a glowing video frame on an anvil. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262B35"/>
+      <stop offset="1" stop-color="#0E1014"/>
+    </linearGradient>
+    <linearGradient id="hot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD36B"/>
+      <stop offset="1" stop-color="#FF7A2E"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8A94A6"/>
+      <stop offset="1" stop-color="#4A5262"/>
+    </linearGradient>
+    <linearGradient id="anvil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5C6576"/>
+      <stop offset="1" stop-color="#2C323D"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FF9A4A" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FF9A4A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="51.5" fill="none" stroke="#2A303C" stroke-width="3"/>
+
+  <!-- Heat glow behind the work piece -->
+  <ellipse cx="132" cy="124" rx="86" ry="62" fill="url(#glow)"/>
+
+  <!-- Anvil -->
+  <path fill="url(#anvil)" stroke="#1A1E25" stroke-width="3" stroke-linejoin="round"
+        d="M24 146 Q52 146 72 146 H214 a6 6 0 0 1 6 6 V164 a6 6 0 0 1 -6 6 H172
+           Q160 174 160 188 L182 200 Q188 204 188 210 V218 H68 V210 Q68 204 74 200 L96 188
+           Q96 174 84 170 H74 Q46 166 24 146 Z"/>
+  <rect x="72" y="146" width="148" height="6" rx="3" fill="#7C869A"/>
+
+  <!-- The video being forged: a hot frame with film perforations and a play mark -->
+  <rect x="84" y="92" width="100" height="54" rx="8" fill="url(#hot)" stroke="#FFE9A8" stroke-width="3"/>
+  <g fill="#7A2E0E" opacity="0.55">
+    <rect x="94" y="97" width="8" height="6" rx="2"/>
+    <rect x="110" y="97" width="8" height="6" rx="2"/>
+    <rect x="126" y="97" width="8" height="6" rx="2"/>
+    <rect x="142" y="97" width="8" height="6" rx="2"/>
+    <rect x="158" y="97" width="8" height="6" rx="2"/>
+    <rect x="94" y="135" width="8" height="6" rx="2"/>
+    <rect x="110" y="135" width="8" height="6" rx="2"/>
+    <rect x="126" y="135" width="8" height="6" rx="2"/>
+    <rect x="142" y="135" width="8" height="6" rx="2"/>
+    <rect x="158" y="135" width="8" height="6" rx="2"/>
+  </g>
+  <path d="M124 108 L148 119 L124 130 Z" fill="#5A1F08" stroke="#5A1F08" stroke-width="4" stroke-linejoin="round"/>
+
+  <!-- Sparks from the strike -->
+  <g stroke="#FFC35A" stroke-width="5" stroke-linecap="round">
+    <line x1="160" y1="80" x2="150" y2="60"/>
+    <line x1="148" y1="86" x2="128" y2="74"/>
+    <line x1="178" y1="78" x2="182" y2="56"/>
+  </g>
+  <g fill="#FFE08A">
+    <circle cx="136" cy="56" r="4"/>
+    <circle cx="118" cy="84" r="3.5"/>
+    <circle cx="196" cy="62" r="3"/>
+  </g>
+
+  <!-- Hammer, mid-strike -->
+  <g transform="translate(196 70) rotate(-40)">
+    <rect x="-7" y="10" width="14" height="74" rx="7" fill="#B07A45" stroke="#5E3B1C" stroke-width="3"/>
+    <rect x="-38" y="-17" width="76" height="34" rx="7" fill="url(#steel)" stroke="#1A1E25" stroke-width="3"/>
+    <rect x="-38" y="-17" width="10" height="34" rx="4" fill="#AEB7C6"/>
+  </g>
+</svg>

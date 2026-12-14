@@ -1,0 +1,72 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+# Run with `cargo deny check` (CI runs it on every push and pull request).
+
+[graph]
+# VODsmith is Linux-only; don't check crates that only other platforms pull in.
+targets = ["x86_64-unknown-linux-gnu"]
+# Check the optional features too (transcribe, nox, eq-logs), so a feature
+# cannot bring in a dependency the default build would reject.
+all-features = true
+
+[advisories]
+version = 2
+# Vulnerabilities always fail. Unmaintained crates fail only when VODsmith
+# depends on them directly; deeper ones are reported but do not fail.
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+# Licenses that allow distributing VODsmith (MIT) in source and binary form.
+# Dual-licensed crates pass when any one of their licenses is listed.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    # webpki-roots (the Mozilla CA list as data).
+    "CDLA-Permissive-2.0",
+    # File-level copyleft; using the crate unmodified is fine for MIT
+    # distribution (option-ext, via `directories`).
+    "MPL-2.0",
+    # egui's bundled default fonts (epaint_default_fonts).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+exceptions = []
+
+[licenses.private]
+# The workspace crates are `publish = false` and MIT; don't require them to
+# be checked like third-party crates.
+ignore = true
+
+[bans]
+# The egui/wgpu stack pulls in several versions of some crates; report them
+# without failing.
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between the workspace's own (unpublished) crates have no
+# version requirement; that is fine.
+allow-wildcard-paths = true
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The only git dependency: Norrlog, the EverQuest log parser behind the
+# `eq-logs` feature (pinned to a commit in crates/vodsmith-media/Cargo.toml).
+allow-git = ["https://github.com/hammackj/norrlog"]
