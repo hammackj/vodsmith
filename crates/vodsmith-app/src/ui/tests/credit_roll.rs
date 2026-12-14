@@ -41,7 +41,7 @@ fn names(c: &Clip) -> Vec<String> {
 fn build(ed: &mut Editor, csv: std::path::PathBuf) {
     ed.app_mut().credit_roll_from_for_test(csv);
     ed.frames(2);
-    ed.settle("the roll is drawn and placed", |a| !a.credit_roll_busy());
+    ed.settle_media("the roll is drawn and placed", |a| !a.credit_roll_busy());
     ed.frames(2);
 }
 
