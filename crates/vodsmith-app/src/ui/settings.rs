@@ -2,7 +2,9 @@
 //! project. The export folder and the default export preset can be chosen
 //! here; the library folder is shown (`vodsmith library --set` moves it).
 //!
-//! Both live in `settings.json` in the config directory
+//! Automatic updates (AppImage builds) are turned on and off here.
+//!
+//! They all live in `settings.json` in the config directory
 //! (`vodsmith_media::library`).
 
 use std::path::PathBuf;
@@ -54,6 +56,10 @@ pub struct SettingsUi {
     /// series has its own), as edited.
     description: Option<String>,
     tags: Vec<String>,
+    /// `updates.auto`, and whether this is an AppImage (the only build
+    /// that updates itself).
+    auto_update: bool,
+    appimage: bool,
     /// The last save's result: `(text, is_error)`.
     note: Option<(String, bool)>,
 }
@@ -70,6 +76,8 @@ impl SettingsUi {
         self.font = vodsmith_media::library::default_font().unwrap_or_default();
         self.project_font.clear();
         (self.description, self.tags) = vodsmith_media::library::default_description();
+        self.auto_update = vodsmith_media::library::auto_update();
+        self.appimage = vodsmith_api::update::appimage_path().is_some();
         self.note = None;
     }
 
@@ -301,6 +309,36 @@ impl SettingsUi {
                                 .color(theme::TEXT_MUTED)
                                 .small(),
                             );
+                        });
+                        ui.end_row();
+
+                        ui.label("Updates");
+                        ui.vertical(|ui| {
+                            let toggled = ui
+                                .add_enabled(
+                                    self.appimage,
+                                    egui::Checkbox::new(
+                                        &mut self.auto_update,
+                                        "Check for and install updates automatically \
+                                         (AppImage only)",
+                                    ),
+                                )
+                                .changed();
+                            if toggled {
+                                self.note = Some(
+                                    match vodsmith_media::library::set_auto_update(self.auto_update)
+                                    {
+                                        Ok(()) => ("Saved.".to_string(), false),
+                                        Err(e) => (e.to_string(), true),
+                                    },
+                                );
+                            }
+                            let hint = if self.appimage {
+                                "Looks once a day; a new version is ready after a restart."
+                            } else {
+                                "Updates come from your build or package manager."
+                            };
+                            ui.label(RichText::new(hint).color(theme::TEXT_MUTED).small());
                         });
                         ui.end_row();
 

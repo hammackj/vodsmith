@@ -78,6 +78,31 @@ vodsmith models download medium.en        # default; small.en is the CPU fallbac
 Models: `tiny.en`, `small.en`, `medium.en` (default), `large-v3-turbo`.
 Transcription runs in English (`en`) only.
 
+### Updates
+
+Only the AppImage (see "Install (AppImage)" in the README) updates itself.
+While the editor is open it asks GitHub for the newest release 10 seconds
+after it starts and then once a day. A newer release is downloaded in the
+background next to the AppImage, checked against its `.sha256` and put in
+place of the old file. It stays on the flavor you run: the CUDA AppImage
+(`VODsmith-<ver>-x86_64-cuda.AppImage`, GPU transcription) updates to the
+next CUDA one, the plain one to the next plain one. The top bar then says "VODsmith 0.2.0 is ready:" with
+**Restart** and a link to the release notes. Restart quits the same way
+Ctrl+Q does: if jobs, an export or an upload are still running it asks first.
+Then it starts the new version with the same arguments. If you don't restart,
+the new version runs the next time you start VODsmith.
+
+- Turn it off in File > Settings… > Updates ("Check for and install updates
+  automatically"). The setting is `updates.auto` in `settings.json`. In any
+  other build the row is greyed out: updates come from your build or package
+  manager.
+- `vodsmith update` installs the newest release from a terminal, and
+  `vodsmith update --check` only reports whether there is one (both take
+  `--json`). Outside the AppImage they say so and do nothing.
+- The AppImage's folder must be writable (`~/Applications` is). If it isn't,
+  the top bar shows "Update failed"; hover over it for the reason, click it to
+  dismiss. Failures are logged as well (`RUST_LOG=vodsmith=info`).
+
 ## 2. First project
 
 ### Create and open
@@ -1307,6 +1332,7 @@ those from the editor, or close it. `proxies` and `roughcut --dry-run
 | `cuts` | Suggested cuts (`--status pending\|accepted\|rejected`, `--min-confidence`) | `vodsmith cuts --status pending` |
 | `find <QUERY>` | Search transcript text and event labels | `vodsmith find "boss"` |
 | `models list` / `models download <NAME>` | Whisper models | `vodsmith models download medium.en` |
+| `update` | Install the newest release (AppImage only; `--check` only reports) | `vodsmith update --check` |
 | `mcp` | MCP server on stdio for an agent | `vodsmith mcp -p ~/v/run1` |
 | `split <TIME>` | Split all clips under a time, or `--clip` ones | `vodsmith split 1:30` |
 | `trim-ends` | Remove dead air before the first and after the last word (Mic stream; `--lead-in 0.5s`, `--tail-out 1s`, `--dry-run`, `--agent`, `--expected-revision`) | `vodsmith trim-ends --dry-run` |

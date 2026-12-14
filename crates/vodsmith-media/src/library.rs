@@ -7,7 +7,8 @@
 //!
 //! The same file holds `exports_dir`: the folder exports go to (one
 //! subfolder per video) instead of the project's `.vodsmith/exports`, and
-//! `default_preset`: the export preset every new export starts from.
+//! `default_preset`: the export preset every new export starts from, and
+//! `updates.auto`: whether an AppImage build updates itself.
 
 use std::path::{Path, PathBuf};
 
@@ -53,10 +54,29 @@ struct UserSettings {
     /// Tags every video gets on top of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     default_tags: Vec<String>,
+    /// The AppImage updater.
+    #[serde(default, skip_serializing_if = "UpdateSettings::is_unset")]
+    updates: UpdateSettings,
     /// Settings of optional parts (the `nox` block of the Nox board sync,
     /// say), kept as they are when the others are written.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The `updates` block.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct UpdateSettings {
+    /// Check for and install new releases by itself (AppImage builds
+    /// only); unset is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto: Option<bool>,
+}
+
+impl UpdateSettings {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -192,6 +212,24 @@ pub fn set_queue_auto_clear(on: bool) -> Result<()> {
         .ok_or_else(|| MediaError::Invalid("cannot find the config directory".into()))?;
     let mut s = load_settings(&path)?;
     s.queue_keep_finished = (!on).then_some(true);
+    write_atomic(&path, &serde_json::to_vec_pretty(&s)?)
+}
+
+/// Whether an AppImage build checks for and installs updates by itself
+/// (`updates.auto`, on unless turned off). An unreadable settings file
+/// counts as on.
+pub fn auto_update() -> bool {
+    settings_path()
+        .and_then(|p| load_settings(&p).ok())
+        .is_none_or(|s| s.updates.auto != Some(false))
+}
+
+/// Sets [`auto_update`], keeping the other settings.
+pub fn set_auto_update(on: bool) -> Result<()> {
+    let path = settings_path()
+        .ok_or_else(|| MediaError::Invalid("cannot find the config directory".into()))?;
+    let mut s = load_settings(&path)?;
+    s.updates.auto = Some(on);
     write_atomic(&path, &serde_json::to_vec_pretty(&s)?)
 }
 
@@ -532,6 +570,26 @@ mod tests {
         let back: serde_json::Value = serde_json::to_value(&s).unwrap();
         assert_eq!(back["nox"]["board"], "B");
         assert_eq!(back["font"], "Sans");
+    }
+
+    #[test]
+    fn automatic_updates_are_on_unless_turned_off() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("settings.json");
+        assert_eq!(load_settings(&p).unwrap().updates.auto, None);
+        std::fs::write(&p, r#"{"updates":{"auto":false}}"#).unwrap();
+        assert_eq!(load_settings(&p).unwrap().updates.auto, Some(false));
+        // Unset is not written.
+        let back = serde_json::to_value(UserSettings::default()).unwrap();
+        assert!(back.get("updates").is_none(), "{back}");
+        // The setting round-trips through the real file.
+        assert!(auto_update());
+        set_auto_update(false).unwrap();
+        assert!(!auto_update());
+        let raw = setting("updates").unwrap();
+        assert_eq!(raw["auto"], false);
+        set_auto_update(true).unwrap();
+        assert!(auto_update());
     }
 
     #[test]

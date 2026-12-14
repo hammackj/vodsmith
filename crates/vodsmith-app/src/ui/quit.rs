@@ -1,6 +1,7 @@
 //! Quit or close with jobs running.
 //!
-//! Closing the window, Ctrl+Q and leaving the open episode all go through
+//! Closing the window, Ctrl+Q, Restart (after an update) and leaving the
+//! open episode all go through
 //! `VodsmithApp::request_close`. Nothing running: it happens at once. Jobs or
 //! an export running: this dialog lists them (the jobs panel's rows) and
 //! asks. Unfinished jobs are saved for the next start, so "Quit, resume later" loses
@@ -19,6 +20,9 @@ use super::{theme, widgets};
 pub(super) enum CloseReason {
     /// The whole app: window close button, Ctrl+Q.
     Quit,
+    /// The whole app, then start the updated AppImage (the update notice's
+    /// Restart): the same path as Quit.
+    Restart,
     /// The open episode (back to the library, or on to another episode).
     Leave(Leave),
 }
@@ -27,6 +31,7 @@ impl CloseReason {
     fn verb(&self) -> &'static str {
         match self {
             CloseReason::Quit => "Quit",
+            CloseReason::Restart => "Restart",
             CloseReason::Leave(_) => "Close",
         }
     }

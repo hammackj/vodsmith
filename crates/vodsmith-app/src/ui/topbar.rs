@@ -75,6 +75,19 @@ pub struct Picked {
     pub queue: bool,
     /// An Analyze menu item.
     pub analysis: Option<super::analysis::Request>,
+    /// What was clicked in the update notice.
+    pub update: Option<UpdateClick>,
+}
+
+/// A click in the update notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateClick {
+    /// Restart into the installed update (through the quit path).
+    Restart,
+    /// Open the release notes in the browser.
+    Notes,
+    /// Clear a failure notice.
+    Dismiss,
 }
 
 /// What the Export control asked for.
@@ -109,6 +122,7 @@ pub fn show(
     jobs: Option<&str>,
     queue: Option<&str>,
     analysis: &super::analysis::View,
+    update: Option<&super::updater::Notice>,
 ) -> Picked {
     let mut picked = Picked::default();
     Panel::top("topbar")
@@ -177,6 +191,9 @@ pub fn show(
                     // The render queue, e.g. "Render queue: 2 waiting".
                     if let Some(text) = queue {
                         picked.queue = widgets::button(ui, text).clicked();
+                    }
+                    if let Some(n) = update {
+                        picked.update = update_notice(ui, n);
                     }
                 });
             });
@@ -518,6 +535,39 @@ fn file_menu(
         }
     });
     action
+}
+
+/// The update notice, laid out right to left: "VODsmith 0.2.0 is ready:
+/// Restart  Release notes", a download's progress, or a quiet failure
+/// (the error is its tooltip; a click clears it).
+fn update_notice(ui: &mut Ui, notice: &super::updater::Notice) -> Option<UpdateClick> {
+    use super::updater::Notice;
+    match notice {
+        Notice::Ready { version, notes_url } => {
+            let notes = ui.link("Release notes").on_hover_text(notes_url.as_str());
+            let restart = widgets::button(ui, "Restart")
+                .on_hover_text("Quit and start the new version (asks first if jobs are running)");
+            ui.label(RichText::new(format!("VODsmith {version} is ready:")).color(theme::TEXT));
+            if restart.clicked() {
+                Some(UpdateClick::Restart)
+            } else {
+                notes.clicked().then_some(UpdateClick::Notes)
+            }
+        }
+        Notice::Downloading(text) => {
+            ui.label(RichText::new(text).color(theme::TEXT_MUTED));
+            None
+        }
+        Notice::Failed(e) => {
+            let r = ui
+                .add(
+                    egui::Label::new(RichText::new("Update failed").color(theme::TEXT_MUTED))
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_text(format!("{e}\n\nClick to dismiss; it tries again tomorrow."));
+            r.clicked().then_some(UpdateClick::Dismiss)
+        }
+    }
 }
 
 /// The pill's text for a connection state.

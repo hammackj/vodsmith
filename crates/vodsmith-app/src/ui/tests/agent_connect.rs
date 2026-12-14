@@ -16,7 +16,8 @@ fn pill_opens_the_dialog_with_this_binarys_commands() {
     assert!(!ed.app().connect_dialog_open());
     ed.click("Agent: not connected");
     assert!(ed.app().connect_dialog_open());
-    let exe = std::env::current_exe().unwrap();
+    // This binary (not an AppImage in the tests).
+    let exe = crate::ui::agent::command_path().unwrap();
     assert!(exe.is_absolute());
     ed.wait_for_label("Connect an agent");
     assert!(
