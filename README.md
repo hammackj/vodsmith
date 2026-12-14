@@ -61,6 +61,25 @@ keys, analysis, export, agent and CLI reference.
   Claude Code can read the timeline and transcript, propose cuts and edit
   while you watch.
 
+## Install (AppImage)
+
+Each release on the [releases page](https://github.com/hammackj/vodsmith/releases)
+has an AppImage for x86-64 Linux. It carries its own GStreamer 1.28.9,
+ffmpeg and frei0r, so the distribution's GStreamer does not matter. It
+needs glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, current Arch), and uses
+the host's NVIDIA or VA-API drivers for hardware encoding when there are
+some. Transcription in the AppImage runs on the CPU; build from source with
+`transcribe-cuda` for the GPU.
+
+```sh
+scripts/install-appimage.sh   # or download it, chmod +x and run it
+```
+
+The script installs `~/Applications/VODsmith.AppImage` with a menu entry.
+The app then checks for a new release once a day and installs it in the
+background; it is used from the next start (Settings has the switch, and
+`vodsmith update` does the same from a terminal). AppImageUpdate works too.
+
 ## Build requirements
 
 - Linux (developed on Arch-based CachyOS; other distributions should work
