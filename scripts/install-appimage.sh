@@ -4,8 +4,15 @@
 # and on the desktop. After that the app updates itself (Settings > Updates).
 # Re-running this script fetches the newest release again.
 #
-# usage: install-appimage.sh [FILE.AppImage]   (install a local file instead)
+# usage: install-appimage.sh [--cuda]          (--cuda: GPU transcription)
+#        install-appimage.sh FILE.AppImage     (install a local file instead)
 set -euo pipefail
+
+suffix=
+if [[ "${1:-}" == --cuda ]]; then
+  suffix=-cuda
+  shift
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dest_dir="${VODSMITH_APPIMAGE_DIR:-$HOME/Applications}"
@@ -19,10 +26,11 @@ if [[ $# -gt 0 ]]; then
 else
   api=https://api.github.com/repos/hammackj/vodsmith/releases/latest
   urls="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api" |
-    python3 -c 'import json,sys
+    SUFFIX="$suffix" python3 -c 'import json,os,sys
+end = "-x86_64" + os.environ["SUFFIX"] + ".AppImage"
 for a in json.load(sys.stdin)["assets"]:
     n = a["name"]
-    if n.startswith("VODsmith-") and (n.endswith("-x86_64.AppImage") or n.endswith("-x86_64.AppImage.sha256")):
+    if n.startswith("VODsmith-") and (n.endswith(end) or n.endswith(end + ".sha256")):
         print(a["browser_download_url"])')"
   image_url="$(grep 'AppImage$' <<<"$urls")"
   sum_url="$(grep 'sha256$' <<<"$urls")"

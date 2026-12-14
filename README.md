@@ -68,11 +68,19 @@ has an AppImage for x86-64 Linux. It carries its own GStreamer 1.28.9,
 ffmpeg and frei0r, so the distribution's GStreamer does not matter. It
 needs glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, current Arch), and uses
 the host's NVIDIA or VA-API drivers for hardware encoding when there are
-some. Transcription in the AppImage runs on the CPU; build from source with
-`transcribe-cuda` for the GPU.
+some. There are two:
+
+- `VODsmith-<version>-x86_64.AppImage` transcribes on the CPU.
+- `VODsmith-<version>-x86_64-cuda.AppImage` transcribes on an NVIDIA GPU
+  (RTX 20 series or newer). It needs the NVIDIA driver and the CUDA 13
+  runtime and cuBLAS (`cuda` on Arch, `cuda-cudart-13-x` and
+  `libcublas-13-x` from NVIDIA's repository elsewhere).
+
+Each updates to the newest release of the same kind.
 
 ```sh
-scripts/install-appimage.sh   # or download it, chmod +x and run it
+scripts/install-appimage.sh         # or download one, chmod +x and run it
+scripts/install-appimage.sh --cuda  # the cuda AppImage
 ```
 
 The script installs `~/Applications/VODsmith.AppImage` with a menu entry.
