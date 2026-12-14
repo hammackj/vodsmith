@@ -10,7 +10,8 @@
 //! nothing here) do not show; when YouTube answers `quotaExceeded` the day is
 //! marked used up whatever the count says.
 
-use std::path::Path;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jiff::civil::{Date, Weekday};
@@ -236,13 +237,47 @@ impl Ledger {
     }
 }
 
-/// Loads the ledger, applies `f` and saves it (the CLI and the editor may
-/// both be charging).
+/// The lock file beside the ledger, `youtube-quota.json.lock`. The ledger
+/// itself is replaced on every save, so a lock on it would not outlive the
+/// save; this file is never replaced.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// Loads the ledger, applies `f` and saves it. The CLI and the editor may
+/// both be charging, so the read, `f` and the save happen under an
+/// exclusive lock on the sibling lock file; a second caller, in this
+/// process or another, waits for the first to finish. A ledger that cannot
+/// be read or parsed, or a save that fails, is an error, and the ledger is
+/// left as it was.
 pub fn update<T>(path: &Path, f: impl FnOnce(&mut Ledger) -> T) -> Result<T, YtError> {
-    let mut l = Ledger::load(path);
+    let err = |e: std::io::Error, p: &Path| YtError::Invalid(format!("{}: {e}", p.display()));
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        crate::private_fs::create_private_dir_all(dir).map_err(|e| err(e, dir))?;
+    }
+    let lock = lock_path(path);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock)
+        .map_err(|e| err(e, &lock))?;
+    // Released when `file` is dropped, after the save.
+    file.lock().map_err(|e| err(e, &lock))?;
+    let mut l = match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| YtError::Invalid(format!("{}: {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
+        Err(e) => return Err(err(e, path)),
+    };
     l.roll(super::now());
     let out = f(&mut l);
     l.save(path)?;
+    drop(file);
     Ok(out)
 }
 
@@ -320,5 +355,90 @@ mod tests {
         };
         l.charge(t, UPLOAD_COST, "upload");
         assert_eq!(l.status(t).uploads_left, 29);
+    }
+
+    /// Two parties meeting inside `update`'s closure. Each waits up to a
+    /// second for the other, so with the lock held the first gives up and
+    /// carries on alone instead of waiting forever for the second, which
+    /// is still waiting for the lock.
+    struct Meet {
+        arrived: std::sync::Mutex<u32>,
+        cv: std::sync::Condvar,
+    }
+
+    impl Meet {
+        fn new() -> Meet {
+            Meet {
+                arrived: std::sync::Mutex::new(0),
+                cv: std::sync::Condvar::new(),
+            }
+        }
+
+        fn wait(&self) {
+            let mut n = self.arrived.lock().unwrap();
+            *n += 1;
+            self.cv.notify_all();
+            let _ = self
+                .cv
+                .wait_timeout_while(n, std::time::Duration::from_secs(1), |n| *n < 2)
+                .unwrap();
+        }
+    }
+
+    /// Runs `a` and `b` through `update` on the same ledger at once, both
+    /// reaching the meeting point after reading the ledger.
+    fn race(path: &Path, a: fn(&mut Ledger), b: fn(&mut Ledger)) {
+        let meet = std::sync::Arc::new(Meet::new());
+        let handles: Vec<_> = [a, b]
+            .into_iter()
+            .map(|f| {
+                let meet = meet.clone();
+                let path = path.to_path_buf();
+                std::thread::spawn(move || {
+                    update(&path, |l| {
+                        meet.wait();
+                        f(l);
+                    })
+                    .unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_charges_are_both_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("youtube-quota.json");
+        let charge = |l: &mut Ledger| l.charge(super::super::now(), LIST_COST, "channel");
+        race(&path, charge, charge);
+        let l = Ledger::load(&path);
+        assert_eq!(l.used, 2);
+        assert_eq!(l.log.len(), 2);
+    }
+
+    #[test]
+    fn a_concurrent_charge_keeps_the_exhausted_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("youtube-quota.json");
+        race(
+            &path,
+            |l| l.exhausted = true,
+            |l| l.charge(super::super::now(), UPLOAD_COST, "upload"),
+        );
+        let l = Ledger::load(&path);
+        assert!(l.exhausted);
+        assert_eq!(l.used, UPLOAD_COST);
+    }
+
+    #[test]
+    fn an_unreadable_ledger_is_reported_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("youtube-quota.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(update(&path, |l| l.charge(0, 1, "x")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
     }
 }
