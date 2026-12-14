@@ -168,10 +168,11 @@ fn mtime(p: &Path) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The project's last export (`.vodsmith/last-export.json`).
+/// The project's last export of the whole video
+/// (`.vodsmith/last-export.json`). An export of a range is never the
+/// episode's video, so it is not uploaded.
 pub fn rendered_video(dir: &Path) -> Option<PathBuf> {
-    let path = ProjectPaths::new(dir).state_dir().join("last-export.json");
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let v = vodsmith_media::gallery::last_full_export(dir)?;
     v["request"]["out"].as_str().map(PathBuf::from)
 }
 
@@ -594,6 +595,39 @@ mod tests {
         );
         p.metadata.title = "a <b> title".into();
         assert!(super::plan(&dir, &p, &opts).is_err());
+    }
+
+    /// An excerpt is never uploaded as the episode: an old
+    /// `last-export.json` that records a range leaves the project
+    /// unrendered, and a range export beside a whole render leaves the
+    /// whole render the video.
+    #[test]
+    fn the_plan_never_takes_a_range_export() {
+        let (tmp, dir, _files, p) = setup(10);
+        let excerpt = tmp.path().join("exports/soh-04/soh-04-excerpt.mp4");
+        std::fs::write(&excerpt, b"0123").unwrap();
+        let range = json!({"start": 0, "end": 1_000_000_000u64});
+        let full = std::fs::read(dir.join(".vodsmith/last-export.json")).unwrap();
+        std::fs::write(
+            dir.join(".vodsmith/last-export.json"),
+            json!({"request": {"out": excerpt, "range": range}, "revision": 1, "at": 0})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(rendered_video(&dir), None);
+        let err = plan(&dir, &p, &UploadOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("not been rendered"), "{err}");
+
+        std::fs::write(dir.join(".vodsmith/last-export.json"), full).unwrap();
+        std::fs::write(
+            dir.join(".vodsmith/last-range-export.json"),
+            json!({"request": {"out": excerpt, "range": range}, "revision": 1, "at": 0})
+                .to_string(),
+        )
+        .unwrap();
+        let plan = plan(&dir, &p, &UploadOptions::default()).unwrap();
+        assert!(plan.video.ends_with("exports/soh-04/soh-04.mp4"));
+        assert_eq!(plan.size, 10);
     }
 
     #[test]

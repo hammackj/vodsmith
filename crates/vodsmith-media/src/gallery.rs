@@ -112,15 +112,29 @@ pub enum Rendered {
     Changed,
 }
 
+/// The project's last export of the whole video, in `.vodsmith/`.
+pub const LAST_EXPORT_FILE: &str = "last-export.json";
+/// The project's last export of a range only (an excerpt), in `.vodsmith/`.
+/// It is kept apart from [`LAST_EXPORT_FILE`] so an excerpt never counts as
+/// the episode rendered.
+pub const LAST_RANGE_EXPORT_FILE: &str = "last-range-export.json";
+
+/// The project's last export of the whole video, as JSON. A
+/// `last-export.json` written before range exports were kept apart may
+/// record a range: that one does not count.
+pub fn last_full_export(dir: &Path) -> Option<serde_json::Value> {
+    let path = ProjectPaths::new(dir).state_dir().join(LAST_EXPORT_FILE);
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    v.pointer("/request/range")
+        .is_none_or(serde_json::Value::is_null)
+        .then_some(v)
+}
+
 /// The project in `dir` at `revision`: rendered as it is (or with only
 /// edits that do not change the video since), rendered before its last
-/// edits, or never.
+/// edits, or never. Only an export of the whole video counts.
 pub fn rendered_state(dir: &Path, revision: u64) -> Rendered {
-    let path = ProjectPaths::new(dir).state_dir().join("last-export.json");
-    let Some(v) = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-    else {
+    let Some(v) = last_full_export(dir) else {
         return Rendered::No;
     };
     match v["revision"].as_u64() {
@@ -693,6 +707,29 @@ mod tests {
         std::fs::write(dir.join(".vodsmith/last-export.json"), r#"{"revision": 3}"#).unwrap();
         assert_eq!(rendered_state(dir, 3), Rendered::Current);
         assert_eq!(rendered_state(dir, 4), Rendered::Changed, "edited since");
+    }
+
+    /// A `last-export.json` from before range exports were kept apart may
+    /// record an excerpt: the episode is not rendered.
+    #[test]
+    fn an_old_range_export_does_not_count_as_rendered() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        std::fs::create_dir_all(dir.join(".vodsmith")).unwrap();
+        let range = r#"{"start": 0, "end": 1000000000}"#;
+        std::fs::write(
+            dir.join(".vodsmith/last-export.json"),
+            format!(r#"{{"request": {{"out": "/o/a.mp4", "range": {range}}}, "revision": 3}}"#),
+        )
+        .unwrap();
+        assert_eq!(rendered_state(dir, 3), Rendered::No);
+        assert!(last_full_export(dir).is_none());
+        std::fs::write(
+            dir.join(".vodsmith/last-export.json"),
+            r#"{"request": {"out": "/o/a.mp4", "range": null}, "revision": 3}"#,
+        )
+        .unwrap();
+        assert_eq!(rendered_state(dir, 3), Rendered::Current);
     }
 
     #[test]
