@@ -26,6 +26,14 @@ keys, analysis, export, agent and CLI reference.
 > Status: VODsmith is young and Linux-only. It is used for real videos, but
 > expect rough edges, and expect the project file format to keep changing.
 
+## Screenshots
+
+![The editor: a 1.5-hour recording with 16 proposed dead-air cuts (hatched), per-track waveforms, the transcript and the rough-cut panel](docs/screenshots/01-editor.jpg)
+
+![A series page: title ideas, YouTube stats per episode and the episode list](docs/screenshots/02-series.png)
+
+![The library: channel stats, views by series, series and outros](docs/screenshots/03-library.png)
+
 ## Features
 
 - **Timeline editing**: multitrack video, overlay and audio tracks; split,
