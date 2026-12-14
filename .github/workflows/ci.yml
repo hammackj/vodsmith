@@ -139,6 +139,49 @@ jobs:
         if: always()
         run: scripts/ci-skips.sh "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
 
+  ubuntu:
+    name: Ubuntu 26.04 (not required)
+    # Ubuntu 26.04 ships GStreamer 1.28.2, which drops audio to near silence
+    # after an edit to a loaded timeline (an effect toggled, a track muted,
+    # a clip slipped); 1.28.9 is fine. This job tracks it and does not block
+    # a merge. See #47.
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    steps:
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libges-1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav frei0r-plugins ffmpeg \
+            libxkbcommon-dev libwayland-dev libfontconfig-dev fonts-dejavu-core
+          gst-inspect-1.0 --version | head -1
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-26.04
+
+      - name: Generate test fixtures
+        run: scripts/gen-fixtures.sh
+
+      - name: Tests
+        run: |
+          T=$(mktemp -d)
+          mkdir -p "$T/cfg" "$T/cl" "$T/lib" "$T/run" "$T/cache"
+          chmod 700 "$T/run"
+          export XDG_CONFIG_HOME="$T/cfg" VODSMITH_CONFIG_DIR="$T/cl" \
+            VODSMITH_LIBRARY_DIR="$T/lib" XDG_RUNTIME_DIR="$T/run" \
+            XDG_CACHE_HOME="$T/cache" VODSMITH_REQUIRE_FIXTURES=1
+          cargo test --workspace --locked --no-fail-fast -- \
+            --skip player_seek_play_step --skip player_scrub_shows_15_frames_per_second
+
   msrv:
     name: Rust 1.96 (minimum)
     runs-on: ubuntu-24.04
