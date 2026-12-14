@@ -226,16 +226,21 @@ pub fn plan_speed_up(
     let mut work = p.clone();
     let mut commands: Vec<EditCommand> = Vec::new();
     for r in merged.iter().rev() {
+        // The splits are staged with the range: if nothing in it needs a new
+        // speed they are dropped too, so a range already at `speed` leaves
+        // the timeline (and the ids the later steps allocate) as it was.
+        let mut staged = work.clone();
+        let mut splits: Vec<EditCommand> = Vec::new();
         for at in [r.end, r.start] {
             let split = EditCommand::Split { at, clips: None };
-            match split.clone().apply_noted(&mut work, &mut Vec::new()) {
-                Ok(_) => commands.push(split),
+            match split.clone().apply_noted(&mut staged, &mut Vec::new()) {
+                Ok(_) => splits.push(split),
                 // A clip edge or a gap there: nothing to cut.
                 Err(EditError::Nothing(_) | EditError::NothingToDo) => {}
                 Err(e) => return Err(e),
             }
         }
-        let ids: Vec<ClipId> = work
+        let ids: Vec<ClipId> = staged
             .clips
             .iter()
             .filter(|c| {
@@ -254,7 +259,9 @@ pub fn plan_speed_up(
             speed,
             audio,
         };
-        set.clone().apply_noted(&mut work, &mut Vec::new())?;
+        set.clone().apply_noted(&mut staged, &mut Vec::new())?;
+        work = staged;
+        commands.extend(splits);
         commands.push(set);
     }
     if commands.is_empty() {
@@ -497,6 +504,72 @@ mod tests {
             .is_err()
         );
         assert!(plan_speed_up(&p, &[r(5, 5)], Speed::times(2).unwrap(), SpeedAudio::Auto).is_err());
+    }
+
+    /// One 10 s V1 clip already playing at 2x.
+    fn one_clip_at_2x() -> Project {
+        let mut p = project_with_assets();
+        insert(&mut p, vec![clip(10, V1, secs(0), secs(10))]);
+        run(&mut p, cmd(&[10], 2, 1, SpeedAudio::Auto));
+        p
+    }
+
+    #[test]
+    fn a_range_inside_a_clip_already_at_the_speed_is_nothing_to_do() {
+        let p = one_clip_at_2x();
+        let r = Range::new(secs(2), secs(4));
+        let err = plan_speed_up(&p, &[r], Speed::times(2).unwrap(), SpeedAudio::Auto);
+        assert!(
+            matches!(err, Err(EditError::Nothing(_))),
+            "no splits without a speed change: {err:?}"
+        );
+    }
+
+    #[test]
+    fn only_the_range_that_needs_a_new_speed_is_split() {
+        // 0..5 s at 2x (2.5 s on the timeline), then 5..10 s at normal speed.
+        let mut p = project_with_assets();
+        insert(
+            &mut p,
+            vec![
+                clip(10, V1, secs(0), secs(5)),
+                clip(11, V1, secs(5), secs(5)),
+            ],
+        );
+        run(&mut p, cmd(&[10], 2, 1, SpeedAudio::Auto));
+        let first = p.clips.iter().find(|c| c.id == ClipId(10)).unwrap().clone();
+        let second = p.clips.iter().find(|c| c.id == ClipId(11)).unwrap().clone();
+        let r = |a: Ns, b: Ns| Range::new(a, b);
+        // One range inside the 2x clip, one inside the normal one.
+        let inside_first = r(
+            first.timeline_start + Ns(500_000_000),
+            first.timeline_start + secs(1),
+        );
+        let inside_second = r(
+            second.timeline_start + secs(1),
+            second.timeline_start + secs(2),
+        );
+        let EditCommand::Batch { commands } = plan_speed_up(
+            &p,
+            &[inside_first, inside_second],
+            Speed::times(2).unwrap(),
+            SpeedAudio::Auto,
+        )
+        .unwrap() else {
+            panic!("a batch");
+        };
+        let splits: Vec<Ns> = commands
+            .iter()
+            .filter_map(|c| match c {
+                EditCommand::Split { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(splits, [inside_second.end, inside_second.start]);
+        let after = assert_round_trip(&p, EditCommand::Batch { commands });
+        // The 2x clip is untouched; the normal one became three pieces.
+        assert_eq!(after.clips.iter().filter(|c| c.id == ClipId(10)).count(), 1);
+        assert_eq!(after.clips.len(), 4);
     }
 
     #[test]
