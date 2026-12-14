@@ -7,6 +7,7 @@
 //! - The typed write endpoints and agent undo groups.
 //! - [`cli`]: the endpoints and [`ApiClient`] the command line uses.
 //! - [`mcp`]: the MCP tools over Streamable HTTP (`/mcp`) and stdio.
+//! - [`update`]: the AppImage updater (GitHub releases).
 
 mod agent_tools;
 pub mod cli;
@@ -44,6 +45,7 @@ mod thumbtemplate;
 pub mod track_roles;
 pub mod transitions;
 pub mod trim_ends;
+pub mod update;
 mod write;
 pub mod youtube;
 pub mod zoom;

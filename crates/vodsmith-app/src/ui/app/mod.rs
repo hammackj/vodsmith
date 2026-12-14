@@ -201,6 +201,8 @@ pub struct VodsmithApp {
     render_queue: super::render_queue::QueueUi,
     /// File > YouTube uploads….
     youtube: super::youtube::YoutubeUi,
+    /// The AppImage updater and its top bar notice.
+    updater: super::updater::Updater,
     thumbpick: ThumbPick,
     thumb_layout: ThumbLayoutEditor,
     /// Trim dead ends: the run, the hover preview and the result card.
@@ -342,6 +344,7 @@ impl VodsmithApp {
             settings: Default::default(),
             render_queue: Default::default(),
             youtube: Default::default(),
+            updater: super::updater::Updater::new(vodsmith_api::update::appimage_path()),
             thumbpick: ThumbPick::default(),
             thumb_layout: ThumbLayoutEditor::new(ctx),
             trim_ends: TrimEndsUi::new(ctx.clone()),

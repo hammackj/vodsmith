@@ -294,3 +294,41 @@ fn new_project_while_one_is_open_and_idle_just_creates_it() {
     assert!(!ed.app().close_dialog_open());
     assert_eq!(ed.project_dir(), fresh);
 }
+
+/// An installed update shows in the top bar; its Restart goes through
+/// the quit path: the jobs dialog first ("Restart, resume later"), Cancel
+/// stays, and once agreed the window closes with the AppImage to start
+/// again recorded.
+#[test]
+fn restart_after_an_update_goes_through_the_quit_path() {
+    use crate::ui::updater;
+    let mut ed = Editor::new();
+    let img = std::path::PathBuf::from("/nonexistent/VODsmith.AppImage");
+    ed.app_mut().updater_mut().set_ready(
+        img.clone(),
+        vodsmith_api::update::Update {
+            version: "9.9.9".into(),
+            notes_url: "https://example.invalid/notes".into(),
+            appimage: Default::default(),
+            sha256: Default::default(),
+        },
+    );
+    ed.frames(2);
+    ed.wait_for_label("VODsmith 9.9.9 is ready:");
+    assert!(ed.has_label("Release notes"));
+
+    let (q, id, _gate) = start_slow(&ed);
+    ed.wait_state(&q, id, JobState::Running);
+    ed.click("Restart");
+    assert!(ed.app().close_dialog_open(), "jobs running: it asks first");
+    assert!(!ed.app().quit_allowed());
+    ed.click_rightmost("Cancel");
+    assert!(!ed.app().quit_allowed());
+    assert_eq!(updater::take_restart(), None, "cancelled: no restart");
+
+    ed.click("Restart");
+    ed.click("Restart, resume later");
+    assert!(ed.app().quit_allowed());
+    assert_eq!(updater::take_restart(), Some(img));
+    ed.wait_state(&q, id, JobState::Cancelled);
+}

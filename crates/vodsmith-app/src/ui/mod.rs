@@ -59,6 +59,7 @@ mod topbar;
 mod transcript;
 mod transition_inspector;
 mod trim_ends;
+pub(crate) mod updater;
 mod widgets;
 mod youtube;
 mod zoom;
@@ -125,7 +126,11 @@ pub fn run(project: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(app::VodsmithApp::new(cc, project)))),
     )
-    .map_err(|e| anyhow::anyhow!("editor failed: {e}"))
+    .map_err(|e| anyhow::anyhow!("editor failed: {e}"))?;
+    // The window closed (and the app with its project lock is gone): the
+    // update notice's Restart starts the new AppImage now.
+    updater::restart_if_requested();
+    Ok(())
 }
 
 /// Whether the window should go through XWayland. winit 0.30 delivers

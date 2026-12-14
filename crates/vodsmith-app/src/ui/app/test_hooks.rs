@@ -54,6 +54,8 @@ impl VodsmithApp {
         );
         // Never read or write the user's saved track roles.
         app.media.use_in_memory_defaults();
+        // Never look for updates (no network in tests).
+        app.updater = crate::ui::updater::Updater::new(None);
         // A render queue of its own (tests run in parallel).
         let queue = app.render_queue.use_temp_dir_for_test();
         app.gallery.use_queue_dir_for_test(queue);
@@ -157,6 +159,11 @@ impl VodsmithApp {
     /// The window was allowed to close (nothing running, or confirmed).
     pub(in crate::ui) fn quit_allowed(&self) -> bool {
         self.close.allow_quit
+    }
+
+    /// The updater, to show an installed update (UI tests).
+    pub(in crate::ui) fn updater_mut(&mut self) -> &mut crate::ui::updater::Updater {
+        &mut self.updater
     }
 
     /// The "Jobs are still running" dialog is up.

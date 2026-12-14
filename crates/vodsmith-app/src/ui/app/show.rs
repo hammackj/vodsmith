@@ -135,6 +135,8 @@ impl VodsmithApp {
         };
         let jobs_chip = self.jobs_chip();
         let queue_chip = self.render_queue.chip().or_else(|| self.youtube.chip());
+        self.updater.update(ctx);
+        let update_notice = self.updater.notice();
         let picked = topbar::show(
             ui,
             name.as_deref(),
@@ -149,7 +151,28 @@ impl VodsmithApp {
             jobs_chip.as_deref(),
             queue_chip.as_deref(),
             self.analysis.view(),
+            update_notice.as_ref(),
         );
+        match (picked.update, &update_notice) {
+            (Some(topbar::UpdateClick::Restart), _) => {
+                self.close.set_ctx(ctx);
+                self.request_close(CloseReason::Restart);
+            }
+            (
+                Some(topbar::UpdateClick::Notes),
+                Some(crate::ui::updater::Notice::Ready { notes_url, .. }),
+            ) => {
+                if vodsmith_media::dirs::desktop_allowed()
+                    && let Err(e) = crate::desktop::spawn_detached(
+                        std::process::Command::new("xdg-open").arg(notes_url),
+                    )
+                {
+                    self.toast(format!("Cannot open the release notes: {e}"), true);
+                }
+            }
+            (Some(topbar::UpdateClick::Dismiss), _) => self.updater.dismiss(),
+            _ => {}
+        }
         if picked.queue {
             if self.render_queue.chip().is_none() && self.youtube.chip().is_some() {
                 self.youtube.open_window();

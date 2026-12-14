@@ -602,6 +602,9 @@ fn file_settings_shows_the_export_folder() {
     assert!(ed.has_label("Default export preset"));
     assert!(ed.has_label("Default font"));
     assert!(!ed.has_label("This project's font"), "no project open");
+    // Not an AppImage: the updater row is there, off, and says why.
+    assert!(ed.has_label("Updates"));
+    assert!(ed.has_label("Updates come from your build or package manager."));
 }
 
 /// The rough cut's review bar steps through the cuts: Next skips

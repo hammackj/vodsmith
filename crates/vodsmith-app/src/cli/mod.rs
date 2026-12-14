@@ -94,6 +94,7 @@ mod thumbnails;
 mod transcribe;
 mod transitions;
 mod trim_ends;
+mod update;
 mod voiceover;
 mod youtube;
 
@@ -457,6 +458,10 @@ pub enum Command {
     /// Whisper models for transcription: list or download.
     #[command(subcommand)]
     Models(models::ModelsCmd),
+    /// Update the AppImage to the newest release (`--check`: only say
+    /// whether there is one). Other builds are updated by whoever built or
+    /// packaged them.
+    Update(update::UpdateArgs),
     /// Run the MCP server on stdio for an AI agent (e.g. Claude Code). Uses
     /// the running app if there is one, otherwise opens the project itself.
     Mcp,
@@ -613,6 +618,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Cuts(args) => read::cuts(args, &common),
         Command::Find(args) => read::find(args, &common),
         Command::Models(cmd) => models::run(cmd, &common),
+        Command::Update(args) => update::run(args, &common),
         Command::Mcp => mcp::run(&common),
         Command::Edit(cmd) => edit::run(cmd, &common),
     }

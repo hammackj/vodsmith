@@ -220,10 +220,11 @@ impl VodsmithApp {
         self.request_close(CloseReason::Leave(to));
     }
 
-    /// THE QUIT / CLOSE ENTRY POINT. Window close, Ctrl+Q and leaving
-    /// the open episode all call this. With nothing running it goes ahead at
-    /// once; with jobs or an export running it opens the dialog that lists
-    /// them (Quit/Close and resume later, Wait, Cancel).
+    /// THE QUIT / CLOSE ENTRY POINT. Window close, Ctrl+Q, the update
+    /// notice's Restart and leaving the open episode all call this. With
+    /// nothing running it goes ahead at once; with jobs or an export running
+    /// it opens the dialog that lists them (Quit/Close/Restart and resume
+    /// later, Wait, Cancel).
     pub(in crate::ui) fn request_close(&mut self, reason: CloseReason) {
         if self.close.is_open() {
             return;
@@ -233,7 +234,7 @@ impl VodsmithApp {
         // renders from its own snapshot and finishes wherever the user is.
         let busy = match &reason {
             CloseReason::Leave(_) => false,
-            CloseReason::Quit => {
+            CloseReason::Quit | CloseReason::Restart => {
                 self.export.bar().is_some()
                     || self.render_queue.is_rendering()
                     || self.youtube.is_uploading()
@@ -253,7 +254,7 @@ impl VodsmithApp {
     /// The user (or an empty queue) agreed: stop the jobs (they stay saved),
     /// drop a running export, and close.
     pub(super) fn complete_close(&mut self, reason: CloseReason) {
-        if matches!(reason, CloseReason::Quit) {
+        if matches!(reason, CloseReason::Quit | CloseReason::Restart) {
             self.export.cancel();
             // The queued render starts over next time; the rest stays
             // queued. Leaving an episode does not stop it.
@@ -263,7 +264,13 @@ impl VodsmithApp {
             }
         }
         match reason {
-            CloseReason::Quit => {
+            CloseReason::Quit | CloseReason::Restart => {
+                if matches!(reason, CloseReason::Restart)
+                    && let Some(appimage) = self.updater.appimage()
+                {
+                    // Started by `ui::run` once the window has closed.
+                    crate::ui::updater::request_restart(appimage);
+                }
                 self.close.allow_quit = true;
                 if let Some(ctx) = self.close.ctx() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

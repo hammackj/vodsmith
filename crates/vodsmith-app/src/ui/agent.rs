@@ -87,6 +87,13 @@ fn age_text(age: Duration) -> String {
     }
 }
 
+/// The program an agent should run: the `.AppImage` file when this is the
+/// AppImage (the binary inside it lives in a mount that changes every
+/// launch), else this binary.
+pub fn command_path() -> Option<std::path::PathBuf> {
+    vodsmith_api::update::appimage_path().or_else(|| std::env::current_exe().ok())
+}
+
 impl AgentUi {
     /// Adds the agent-authored changes to the feed (newest first).
     pub fn record(&mut self, changes: &[Change], now: Instant) {
@@ -113,7 +120,7 @@ impl AgentUi {
     pub fn open_connect(&mut self) {
         self.connect_open = true;
         if self.exe.is_none() {
-            self.exe = std::env::current_exe().ok();
+            self.exe = command_path();
         }
     }
 
