@@ -39,7 +39,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -612,8 +612,8 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// Refuses an output that would overwrite what the render reads or the
-/// project itself, before anything is written: the output and its temp
-/// files must not resolve (through symlinks and other spellings) to a
+/// project itself, before anything is written: the output must not
+/// resolve (through symlinks and other spellings) to a
 /// recording, game log or image of the project, nor be or lie inside one of
 /// `settings.protect`; and the output must not be a folder.
 pub fn check_output(project: &Project, settings: &RenderSettings) -> Result<()> {
@@ -624,14 +624,9 @@ pub fn check_output(project: &Project, settings: &RenderSettings) -> Result<()> 
             out.display()
         )));
     }
-    let writes: Vec<PathBuf> = [
-        out.clone(),
-        sibling(out, ".render.mov"),
-        sibling(out, ".part"),
-    ]
-    .iter()
-    .map(|p| resolved(p))
-    .collect();
+    // The intermediate files go into a new folder of the render's own
+    // ([`Staging`]), so only the output itself can land on something.
+    let writes = [resolved(out)];
     let images = project.clips.iter().filter_map(|c| match &c.content {
         vodsmith_core::model::ClipContent::Image { image, .. } => Some(PathBuf::from(image)),
         _ => None,
@@ -666,21 +661,61 @@ pub fn check_output(project: &Project, settings: &RenderSettings) -> Result<()> 
     Ok(())
 }
 
-/// Temp file next to `out`, so the final rename stays on one filesystem.
-fn sibling(out: &Path, suffix: &str) -> PathBuf {
-    let mut name = out.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    out.with_file_name(name)
+/// A render's own folder for its intermediate files, beside `out` so the
+/// final rename stays on one filesystem: `.<out name>.<pid>-<n>.render/`,
+/// created exclusively, so it never holds anyone else's files and two
+/// renders to the same output never share one. Dropping it removes the two
+/// files a render writes there and the folder (success and failure alike);
+/// nothing outside it is touched.
+pub(crate) struct Staging {
+    dir: PathBuf,
 }
 
-/// Removes the temp files when dropped (success and failure alike).
-struct Cleanup(Vec<PathBuf>);
+/// Name of the encoder's file in a [`Staging`] folder (`render_status` in
+/// vodsmith-media looks for it to show the bytes written so far).
+const STAGED_ENCODE: &str = "render.mov";
+const STAGED_REMUX: &str = "out.part";
 
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        for p in &self.0 {
-            let _ = std::fs::remove_file(p);
+impl Staging {
+    pub(crate) fn new(out: &Path) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = match out.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        let name = out.file_name().unwrap_or_default().to_string_lossy();
+        let pid = std::process::id();
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!(".{name}.{pid}-{n}.render"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { dir }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(EngineError::Render(format!(
+                        "creating {}: {e}",
+                        dir.display()
+                    )));
+                }
+            }
         }
+    }
+
+    pub(crate) fn encode(&self) -> PathBuf {
+        self.dir.join(STAGED_ENCODE)
+    }
+
+    pub(crate) fn remux(&self) -> PathBuf {
+        self.dir.join(STAGED_REMUX)
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.encode());
+        let _ = std::fs::remove_file(self.remux());
+        // Fails (and leaves it) only if something else was put inside.
+        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
@@ -699,9 +734,8 @@ fn run(
         std::fs::create_dir_all(dir)
             .map_err(|e| EngineError::Render(format!("creating {}: {e}", dir.display())))?;
     }
-    let mov = sibling(&settings.out, ".render.mov");
-    let part = sibling(&settings.out, ".part");
-    let _cleanup = Cleanup(vec![mov.clone(), part.clone()]);
+    let staging = Staging::new(&settings.out)?;
+    let (mov, part) = (staging.encode(), staging.remux());
 
     let encoder = encode(project, resolver, settings, enc, shared, &mov)?;
     let ges_seconds = t0.elapsed().as_secs_f64();
@@ -980,12 +1014,13 @@ mod output_guard_tests {
             let m = refused(&p, out.clone(), protect.clone());
             assert!(m.contains("would overwrite"), "{out:?}: {m}");
         }
-        // A temp file landing on it: out `game.mp4` writes `game.mp4.part`.
+        // A recording named like an old fixed temp path (`x.mp4.part`) is
+        // not in the way any more: intermediates go to a folder of their own.
         let part_victim = rec.join("x.mp4.part");
         std::fs::write(&part_victim, b"keep").unwrap();
         let mut p2 = p.clone();
         p2.assets[1].path = part_victim.clone();
-        refused(&p2, rec.join("x.mp4"), Vec::new());
+        check_output(&p2, &RenderSettings::h264(rec.join("x.mp4"), 64, 64, 1000)).unwrap();
         // The project file, its .vodsmith folder and a folder as output.
         refused(
             &p,
@@ -1010,5 +1045,41 @@ mod output_guard_tests {
         // An ordinary output passes the check.
         let s = RenderSettings::h264(project_dir.join("exports/ep.mp4"), 64, 64, 1000);
         check_output(&p, &RenderSettings { protect, ..s }).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+
+    #[test]
+    fn staging_never_touches_files_named_after_the_output() {
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("movie.mp4");
+        let part = t.path().join("movie.mp4.part");
+        let mov = t.path().join("movie.mp4.render.mov");
+        std::fs::write(&part, b"part bytes").unwrap();
+        std::fs::write(&mov, b"mov bytes").unwrap();
+        {
+            let a = Staging::new(&out).unwrap();
+            let b = Staging::new(&out).unwrap();
+            // Two renders to the same output share nothing.
+            assert_ne!(a.encode(), b.encode());
+            assert_ne!(a.remux(), b.remux());
+            for p in [a.encode(), a.remux(), b.encode()] {
+                std::fs::write(&p, b"intermediate").unwrap();
+            }
+            assert_ne!(a.encode(), mov);
+            assert_ne!(a.remux(), part);
+        }
+        // Dropped: their folders are gone, the look-alikes untouched.
+        assert_eq!(std::fs::read(&part).unwrap(), b"part bytes");
+        assert_eq!(std::fs::read(&mov).unwrap(), b"mov bytes");
+        let mut left: Vec<_> = std::fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["movie.mp4.part", "movie.mp4.render.mov"]);
     }
 }

@@ -210,10 +210,12 @@ fn render_two_clip_timeline_is_frame_and_beep_exact() {
     assert_eq!(res.encoder, "nvh264enc");
     assert_eq!(res.total_frames, 360);
     assert!(out.is_file());
-    assert!(
-        !out_file(&dir, "out.mp4.part").exists() && !out_file(&dir, "out.mp4.render.mov").exists(),
-        "temp files left behind"
-    );
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".render"))
+        .collect();
+    assert!(left.is_empty(), "staging folders left behind: {left:?}");
 
     let pr = probe(&out);
     assert_eq!((pr.codec.as_str(), pr.width, pr.height), ("h264", 640, 360));
@@ -591,6 +593,14 @@ fn render_with_cpu_encoders() {
             continue;
         }
         let out = out_file(&dir, &format!("{enc}.mp4"));
+        // Files named like the old fixed temp paths are someone else's.
+        let lookalikes = [
+            out_file(&dir, &format!("{enc}.mp4.part")),
+            out_file(&dir, &format!("{enc}.mp4.render.mov")),
+        ];
+        for l in &lookalikes {
+            std::fs::write(l, b"not the render's").unwrap();
+        }
         let t0 = Instant::now();
         let res = rendered(&fixtures, &p, out.clone(), |s| {
             s.video = codec;
@@ -608,6 +618,9 @@ fn render_with_cpu_encoders() {
             .filter(|(n, c)| **c != expected_code(&p, *n as i64))
             .count();
         assert_eq!(wrong, 0, "{enc}: wrong frame codes");
+        for l in &lookalikes {
+            assert_eq!(std::fs::read(l).unwrap(), b"not the render's", "{l:?}");
+        }
     }
     // NvencOnly with a missing plugin would be an error; Auto never is.
     assert!(
