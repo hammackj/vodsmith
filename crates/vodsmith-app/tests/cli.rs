@@ -883,6 +883,77 @@ fn roles_flag_is_validated() {
     assert_eq!(again["revision"].as_u64().unwrap(), rev + 1);
 }
 
+/// `add --no-wait` only plans the edit: no proxy, WAV or waveform is built.
+/// `proxies --rebuild` later builds them for the streams the recording
+/// already uses and leaves its roles and clips as they are.
+#[test]
+fn no_wait_add_builds_nothing_and_a_rebuild_keeps_the_streams() {
+    let Some(a) = fixture_a() else {
+        eprintln!("skipping: a.mov missing");
+        return;
+    };
+    let e = Env::new();
+    e.ok(&["new", "proj"]);
+    let added = e.json(&[
+        "add",
+        "-p",
+        "proj",
+        "--no-wait",
+        "--json",
+        "--roles",
+        "game,mic,unused",
+        &a,
+    ]);
+    assert_eq!(added["jobs_run"], false);
+    let key = added["files"][0]["cache_key"].as_str().unwrap().to_string();
+    let paths = vodsmith_core::io::ProjectPaths::new(e.proj());
+    let dir = vodsmith_media::proxy::proxy_dir(&paths, &key);
+    assert!(
+        !vodsmith_media::proxy::audio_path(&dir, 0).exists(),
+        "no-wait built an audio WAV"
+    );
+    assert!(vodsmith_core::io::find_video_proxy(&dir).is_none());
+    {
+        let db = CacheDb::open(&paths).unwrap();
+        for stream in [0, 1, 2] {
+            assert!(Waveform::load(&db, &key, stream).unwrap().is_none());
+        }
+    }
+    let before = vodsmith_core::io::load(&paths).unwrap();
+    assert_eq!(
+        vodsmith_media::ingest::missing_media(&before, &paths).len(),
+        1,
+        "the no-wait recording is missing its editing copies"
+    );
+
+    let out = e.json(&["proxies", "-p", "proj", "--rebuild", "--json"]);
+    assert_eq!(out["assets"], 1, "{out}");
+    assert_eq!(out["failures"].as_array().unwrap().len(), 0, "{out}");
+
+    let after = vodsmith_core::io::load(&paths).unwrap();
+    let roles = |p: &vodsmith_core::model::Project| {
+        p.assets[0]
+            .audio
+            .iter()
+            .map(|s| (s.index, s.role))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(roles(&after), roles(&before));
+    assert_eq!(after.clips.len(), before.clips.len());
+    assert!(vodsmith_media::ingest::missing_media(&after, &paths).is_empty());
+    let db = CacheDb::open(&paths).unwrap();
+    for stream in [0, 1] {
+        assert!(
+            Waveform::load(&db, &key, stream).unwrap().is_some(),
+            "waveform of used stream {stream}"
+        );
+    }
+    assert!(
+        Waveform::load(&db, &key, 2).unwrap().is_none(),
+        "the unused stream got a waveform"
+    );
+}
+
 #[test]
 fn closed_stdout_releases_the_project_lock() {
     // R05
