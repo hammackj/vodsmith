@@ -348,6 +348,46 @@ impl Shared {
         self.publish(&st);
     }
 
+    /// Records how job `id` ended: frees its slot, saves or drops its
+    /// record and tells the observers.
+    fn finish(&self, id: JobId, result: Result<(), JobError>) {
+        let state = match result {
+            Ok(()) => JobState::Done,
+            Err(JobError::Cancelled) => JobState::Cancelled,
+            Err(JobError::Failed(m)) => {
+                tracing::warn!("job {id} failed: {m}");
+                JobState::Failed(m)
+            }
+        };
+        let mut st = self.lock();
+        st.running.retain(|r| r.0 != id);
+        let quitting = st.shutdown && state == JobState::Cancelled;
+        match &state {
+            JobState::Failed(m) => {
+                if let Some(r) = st.records.iter_mut().find(|r| r.id == id) {
+                    r.rec.error = Some(m.clone());
+                }
+            }
+            // Stopped by quitting: stays saved, and does not count as an
+            // attempt.
+            _ if quitting => {
+                if let Some(r) = st.records.iter_mut().find(|r| r.id == id) {
+                    r.rec.attempts = r.rec.attempts.saturating_sub(1);
+                }
+            }
+            _ => st.drop_record(id),
+        }
+        st.persist();
+        if let Some(s) = st.statuses.iter_mut().find(|s| s.id == id) {
+            if state == JobState::Done {
+                s.progress = 1.0;
+            }
+            s.state = state;
+        }
+        st.complete(id);
+        self.publish(&st);
+    }
+
     /// Start every pending job that fits, best priority first.
     fn pump(self: &Arc<Self>) {
         let mut st = self.lock();
@@ -361,7 +401,7 @@ impl Shared {
                 .min_by_key(|(i, p)| (!p.boost, p.kind, *i))
                 .map(|(i, _)| i);
             let Some(i) = pick else { break };
-            let mut p = st.pending.remove(i);
+            let p = st.pending.remove(i);
             st.running.push((p.id, p.resource, p.cancel.clone()));
             let mut attempts = 0;
             if let Some(r) = st.records.iter_mut().find(|r| r.id == p.id) {
@@ -375,56 +415,40 @@ impl Shared {
             }
             // Saved before the work starts, so a crash counts as an attempt.
             st.persist();
+            let ctx = JobCtx {
+                id: p.id,
+                cancel: p.cancel,
+                shared: self.clone(),
+            };
+            let mut job = p.job;
+            let worker = self.handle.spawn_blocking(move || job.run(&ctx));
+            // The worker is watched from outside: a job that panics, or whose
+            // worker never ran, still finishes as failed and frees its slot.
             let shared = self.clone();
-            self.handle.spawn_blocking(move || {
-                let ctx = JobCtx {
-                    id: p.id,
-                    cancel: p.cancel.clone(),
-                    shared: shared.clone(),
-                };
-                let result = p.job.run(&ctx);
-                let state = match result {
-                    Ok(()) => JobState::Done,
-                    Err(JobError::Cancelled) => JobState::Cancelled,
-                    Err(JobError::Failed(m)) => {
-                        tracing::warn!("job {} failed: {m}", p.id);
-                        JobState::Failed(m)
-                    }
-                };
-                {
-                    let mut st = shared.lock();
-                    st.running.retain(|r| r.0 != p.id);
-                    let quitting = st.shutdown && state == JobState::Cancelled;
-                    match &state {
-                        JobState::Failed(m) => {
-                            if let Some(r) = st.records.iter_mut().find(|r| r.id == p.id) {
-                                r.rec.error = Some(m.clone());
-                            }
-                        }
-                        // Stopped by quitting: stays saved, and does not count
-                        // as an attempt.
-                        _ if quitting => {
-                            if let Some(r) = st.records.iter_mut().find(|r| r.id == p.id) {
-                                r.rec.attempts = r.rec.attempts.saturating_sub(1);
-                            }
-                        }
-                        _ => st.drop_record(p.id),
-                    }
-                    st.persist();
-                    if let Some(s) = st.statuses.iter_mut().find(|s| s.id == p.id) {
-                        if state == JobState::Done {
-                            s.progress = 1.0;
-                        }
-                        s.state = state;
-                    }
-                    st.complete(p.id);
-                    shared.publish(&st);
-                }
+            let id = p.id;
+            self.handle.spawn(async move {
+                let result = worker.await.unwrap_or_else(|e| Err(worker_lost(e)));
+                shared.finish(id, result);
                 shared.pump();
             });
         }
         self.publish(&st);
     }
+}
+
+/// The failure of a job whose worker panicked or was cancelled before it
+/// returned.
+fn worker_lost(e: tokio::task::JoinError) -> JobError {
+    if !e.is_panic() {
+        return JobError::Failed("the job's worker was cancelled".into());
+    }
+    let payload = e.into_panic();
+    let why = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown cause".into());
+    JobError::Failed(format!("the job crashed: {why}"))
 }
 
 /// Passed to [`Job::run`]. Cheap to clone, so a job can move a copy into a
@@ -1056,6 +1080,50 @@ mod tests {
         assert_eq!(s.message, "half");
         q.clear_finished();
         assert!(q.statuses().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panicking_job_fails_and_frees_its_slot() {
+        struct Panics;
+        impl Job for Panics {
+            fn kind(&self) -> JobKind {
+                JobKind::Proxy
+            }
+            fn asset(&self) -> AssetKey {
+                "a".into()
+            }
+            fn resource(&self) -> Resource {
+                Resource::Io
+            }
+            fn run(&mut self, _: &JobCtx) -> Result<(), JobError> {
+                panic!("worker blew up");
+            }
+        }
+        let l = log();
+        let q = JobQueue::with_limits(
+            Handle::current(),
+            None,
+            Limits {
+                cpu: 1,
+                gpu: 1,
+                io: 1,
+            },
+        );
+        let bad = q.submit(Panics);
+        let mut next = Fake::new(JobKind::Waveform, "b", &l);
+        next.res = Resource::Io;
+        let next = q.submit(next);
+        let wait = |id| tokio::time::timeout(Duration::from_secs(5), q.wait(id));
+        let s = wait(bad).await.expect("the panicked job never finished");
+        let s = s.unwrap();
+        assert!(
+            matches!(&s.state, JobState::Failed(m) if m.contains("worker blew up")),
+            "{s:?}"
+        );
+        let s = wait(next).await.expect("the next job never ran");
+        assert_eq!(s.unwrap().state, JobState::Done);
+        assert_eq!(l.lock().unwrap().as_slice(), ["Waveform"]);
+        assert!(q.wait_idle(Duration::from_secs(1)));
     }
 }
 
