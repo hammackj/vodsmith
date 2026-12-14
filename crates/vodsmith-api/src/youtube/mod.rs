@@ -69,6 +69,16 @@ pub enum YtError {
          upload again (`--again`, or Upload again) to start a new session"
     )]
     SessionChanged { what: String },
+    /// The project's upload history (`youtube.json`) is there but cannot be
+    /// read or parsed, so whether the video went up already is unknown.
+    /// Nothing is sent and the file is left as it is; upload again sets it
+    /// aside (as `<file>.damaged`) and starts a new upload.
+    #[error(
+        "the upload history {path} cannot be read ({error}), so it is unknown whether this \
+         project went up already; fix or remove the file, or upload again (`--again`, or \
+         Start over) to set it aside as {path}.damaged and start a new upload"
+    )]
+    DamagedHistory { path: String, error: String },
 }
 
 impl YtError {
