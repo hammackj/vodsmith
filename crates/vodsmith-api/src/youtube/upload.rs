@@ -147,11 +147,35 @@ fn state_path(dir: &Path) -> PathBuf {
     vodsmith_media::ytlink::state_path(dir)
 }
 
+/// The saved state, empty when there is none or it cannot be read: for
+/// showing it. Anything that sends or replaces it uses [`read_state`].
 pub fn load_state(dir: &Path) -> UploadState {
-    std::fs::read(state_path(dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    read_state(dir).unwrap_or_default()
+}
+
+/// The saved state: empty only when there is no file, and
+/// [`YtError::DamagedHistory`] when it cannot be read or parsed.
+pub fn read_state(dir: &Path) -> Result<UploadState, YtError> {
+    let path = state_path(dir);
+    let damaged = |error: String| YtError::DamagedHistory {
+        path: path.display().to_string(),
+        error,
+    };
+    match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| damaged(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UploadState::default()),
+        Err(e) => Err(damaged(e.to_string())),
+    }
+}
+
+/// Moves a damaged state file to `<file>.damaged` (replacing an older one),
+/// so a new upload does not write over it.
+fn set_aside_state(dir: &Path) -> Result<(), YtError> {
+    let path = state_path(dir);
+    let mut aside = path.clone().into_os_string();
+    aside.push(".damaged");
+    std::fs::rename(&path, &aside)
+        .map_err(|e| YtError::Invalid(format!("setting aside {}: {e}", path.display())))
 }
 
 pub(super) fn save_state(dir: &Path, s: &UploadState) -> Result<(), YtError> {
@@ -354,7 +378,10 @@ pub fn plan(dir: &Path, project: &Project, opts: &UploadOptions) -> Result<Plan,
         }
         t
     };
-    let state = load_state(dir);
+    let state = read_state(dir).unwrap_or_else(|e| {
+        warnings.push(e.to_string());
+        UploadState::default()
+    });
     let playlist = vodsmith_media::library::playlist_for(dir, m);
     Ok(Plan {
         cost: UPLOAD_COST
@@ -896,6 +923,55 @@ mod tests {
         assert!(matches!(e, YtError::SessionExpired), "{e}");
         let st = load_state(&dir2);
         assert_eq!((st.session, st.sent), (None, 0));
+    }
+
+    #[test]
+    fn a_damaged_history_starts_nothing_until_uploaded_again() {
+        let size = 300 * 1024;
+        let (_tmp, dir, files, p) = setup(size);
+        let (fake, _srv) = server(size, 0, false);
+        let u = uploader(&files, &fake);
+        let opts = UploadOptions::default();
+        let plan = plan(&dir, &p, &opts).unwrap();
+        // Cut off halfway through: it had the video id.
+        let path = state_path(&dir);
+        let damaged = br#"{"video_id":"vid0000old","sess"#;
+        std::fs::write(&path, damaged).unwrap();
+        let e = u
+            .upload(&dir, &plan, &opts, &AtomicBool::new(false), &mut |_, _| {})
+            .unwrap_err();
+        assert!(matches!(e, YtError::DamagedHistory { .. }), "{e}");
+        assert!(e.to_string().contains("--again"), "{e}");
+        assert_eq!(fake.count(), 0, "no session started");
+        assert_eq!(std::fs::read(&path).unwrap(), damaged, "left as it was");
+        // Unreadable (a folder in its place) is refused the same way.
+        let aside = dir.join(".vodsmith/aside.json");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let e = u
+            .upload(&dir, &plan, &opts, &AtomicBool::new(false), &mut |_, _| {})
+            .unwrap_err();
+        assert!(matches!(e, YtError::DamagedHistory { .. }), "{e}");
+        assert_eq!(fake.count(), 0);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+
+        // Uploading again sets it aside and starts anew.
+        let again = UploadOptions {
+            again: true,
+            ..UploadOptions::default()
+        };
+        let done = u
+            .upload(&dir, &plan, &again, &AtomicBool::new(false), &mut |_, _| {})
+            .unwrap();
+        assert_eq!(done.video_id, "vid123");
+        assert_eq!(
+            read_state(&dir).unwrap().video_id.as_deref(),
+            Some("vid123")
+        );
+        let mut kept = path.clone().into_os_string();
+        kept.push(".damaged");
+        assert_eq!(std::fs::read(kept).unwrap(), damaged);
     }
 
     #[test]

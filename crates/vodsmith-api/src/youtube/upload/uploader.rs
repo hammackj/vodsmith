@@ -11,7 +11,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{
-    CATEGORY, CHUNK, Plan, Privacy, UploadOptions, UploadState, load_state, mtime, save_state,
+    CATEGORY, CHUNK, Plan, Privacy, UploadOptions, UploadState, mtime, read_state, save_state,
+    set_aside_state,
 };
 use crate::youtube::oauth::Auth;
 use crate::youtube::quota::{self, PLAYLIST_COST, THUMBNAIL_COST, UPLOAD_COST};
@@ -292,7 +293,16 @@ impl Uploader {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Uploaded, YtError> {
-        let mut state = load_state(dir);
+        // A damaged history may hold the video id: only an explicit upload
+        // again sets it aside and goes on.
+        let mut state = match read_state(dir) {
+            Ok(s) => s,
+            Err(YtError::DamagedHistory { .. }) if opts.again => {
+                set_aside_state(dir)?;
+                UploadState::default()
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(id) = &state.video_id
             && !opts.again
         {

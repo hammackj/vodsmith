@@ -527,7 +527,10 @@ impl YoutubeUi {
         );
         std::thread::spawn(move || {
             let yt_err = |e: yt::YtError| {
-                let restart = matches!(e, yt::YtError::SessionChanged { .. });
+                let restart = matches!(
+                    e,
+                    yt::YtError::SessionChanged { .. } | yt::YtError::DamagedHistory { .. }
+                );
                 (e.to_string(), e.is_quota(), restart)
             };
             let r = (|| -> Result<Uploaded, (String, bool, bool)> {
