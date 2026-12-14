@@ -106,7 +106,7 @@ pub fn read_in(dir: &Path) -> Vec<RenderReport> {
     let now = now();
     let mut out: Vec<_> = read_with_pid_in(dir)
         .into_iter()
-        .map(|(_, r)| report(r, now))
+        .map(|(pid, r)| report(pid, r, now))
         .collect();
     out.sort_by_key(|r| r.render.started);
     out
@@ -137,15 +137,35 @@ pub fn read() -> Vec<RenderReport> {
     default_dir().map(|d| read_in(&d)).unwrap_or_default()
 }
 
-fn report(render: ActiveRender, now: u64) -> RenderReport {
+/// The file the engine is encoding into for `out`, rendered by `pid`: its
+/// staging folder beside the output is `.<out name>.<pid>-<n>.render/`
+/// with `render.mov` inside (see `vodsmith_engine`'s `Staging`).
+fn staged_encode(out: &Path, pid: u32) -> Option<PathBuf> {
+    let parent = match out.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let prefix = format!(".{}.{pid}-", out.file_name()?.to_string_lossy());
+    std::fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with(&prefix) && n.ends_with(".render")
+        })
+        .map(|e| e.path().join("render.mov"))
+        .find(|p| p.is_file())
+}
+
+fn report(pid: u32, render: ActiveRender, now: u64) -> RenderReport {
     let elapsed = now.saturating_sub(render.started);
     let f = render.fraction.clamp(0.0, 1.0);
     let eta_secs = (f >= 0.02).then(|| ((elapsed as f64) * (1.0 - f) / f).round() as u64);
-    // The engine writes `<out>.render.mov` (or the output itself) as it goes.
-    let mut tmp = render.out.clone().into_os_string();
-    tmp.push(".render.mov");
-    let written_bytes = [PathBuf::from(tmp), render.out.clone()]
-        .iter()
+    // The engine encodes into its staging folder, then writes the output.
+    let written_bytes = staged_encode(&render.out, pid)
+        .into_iter()
+        .chain([render.out.clone()])
         .find_map(|p| std::fs::metadata(p).ok().map(|m| m.len()));
     RenderReport {
         percent: (f * 1000.0).round() / 10.0,
@@ -203,5 +223,27 @@ mod tests {
         write(u32::MAX - 1, now());
         write(std::process::id(), now() - STALE_SECS - 5);
         assert!(read_in(t.path()).is_empty());
+    }
+
+    #[test]
+    fn written_bytes_come_from_the_renders_own_staging_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("ep.mp4");
+        // A look-alike of the old fixed name and another process's render
+        // are not this render's.
+        std::fs::write(t.path().join("ep.mp4.render.mov"), [0u8; 3]).unwrap();
+        let other = t.path().join(".ep.mp4.999999-0.render");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("render.mov"), [0u8; 5]).unwrap();
+        assert_eq!(staged_encode(&out, 4242), None);
+        let ours = t.path().join(".ep.mp4.4242-7.render");
+        std::fs::create_dir(&ours).unwrap();
+        std::fs::write(ours.join("render.mov"), [0u8; 11]).unwrap();
+        assert_eq!(staged_encode(&out, 4242), Some(ours.join("render.mov")));
+        let r = ActiveRender {
+            out: out.clone(),
+            ..render(0.5, now())
+        };
+        assert_eq!(report(4242, r, now()).written_bytes, Some(11));
     }
 }
