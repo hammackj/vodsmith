@@ -76,21 +76,23 @@ pub fn build_captions(
             asset: w.asset,
             range: Range::new(Ns(s), Ns(e.max(s + 1))),
         });
-        let Some((best, covered)) = pieces.into_iter().max_by_key(|(_, covered)| *covered) else {
-            continue;
-        };
-        // Mostly cut out: drop it. (`covered` is source time, so a sped-up
-        // word is not mistaken for a cut one.)
-        if (covered.0 as f64) < 0.5 * ((e - s).max(1) as f64) {
-            continue;
+        // Each place the word is shown counts on its own (footage used twice
+        // is captioned twice); pieces either side of a cut that meet on the
+        // timeline are already merged into one.
+        for (tl, covered) in pieces {
+            // Mostly cut out here: drop this piece. (`covered` is source
+            // time, so a sped-up word is not mistaken for a cut one.)
+            if (covered.0 as f64) < 0.5 * ((e - s).max(1) as f64) {
+                continue;
+            }
+            placed.push(Placed {
+                asset: w.asset,
+                src: (s, e),
+                tl,
+                tl_per_src: tl.len().0 as f64 / covered.0.max(1) as f64,
+                text: text.to_string(),
+            });
         }
-        placed.push(Placed {
-            asset: w.asset,
-            src: (s, e),
-            tl: best,
-            tl_per_src: best.len().0 as f64 / covered.0.max(1) as f64,
-            text: text.to_string(),
-        });
     }
     placed.sort_by_key(|p| (p.tl.start, p.tl.end));
 
@@ -449,6 +451,51 @@ mod tests {
         let c = build_captions(&p, &slow, None);
         assert!(c.iter().all(|c| c.range.len() <= MAX_DURATION));
         assert!(c.len() >= 2);
+    }
+
+    /// Source 0..10 placed twice on V1, at timeline 0 and 10.
+    fn repeated() -> Project {
+        let mut p = project_with_assets();
+        insert(
+            &mut p,
+            vec![
+                clip(10, V1, secs(0), secs(10)),
+                clip(11, V1, secs(10), secs(10)),
+            ],
+        );
+        p
+    }
+
+    #[test]
+    fn footage_used_twice_is_captioned_at_both_places() {
+        let p = repeated();
+        let words = [w(1000, 2000, "hello")];
+        let c = build_captions(&p, &words, None);
+        assert_eq!(texts(&c), ["hello", "hello"]);
+        assert_eq!(c[0].range, Range::new(secs(1), secs(2)));
+        assert_eq!(c[1].range, Range::new(secs(11), secs(12)));
+        // An export of the first use keeps its caption.
+        let first = build_captions(&p, &words, Some(Range::new(secs(0), secs(10))));
+        assert_eq!(texts(&first), ["hello"]);
+        assert_eq!(first[0].range, Range::new(secs(1), secs(2)));
+        let second = build_captions(&p, &words, Some(Range::new(secs(10), secs(20))));
+        assert_eq!(texts(&second), ["hello"]);
+        assert_eq!(second[0].range, Range::new(secs(1), secs(2)));
+    }
+
+    #[test]
+    fn a_repeated_word_is_still_dropped_where_it_is_mostly_cut() {
+        // Source 0..10 at timeline 0, then only source 1.8..10 at 10: the
+        // second use shows 0.2 s of the 1 s word.
+        let mut p = project_with_assets();
+        let tail = Clip {
+            source_in: Ns(1_800_000_000),
+            ..clip(11, V1, secs(10), Ns(8_200_000_000))
+        };
+        insert(&mut p, vec![clip(10, V1, secs(0), secs(10)), tail]);
+        let c = build_captions(&p, &[w(1000, 2000, "hello")], None);
+        assert_eq!(texts(&c), ["hello"]);
+        assert_eq!(c[0].range, Range::new(secs(1), secs(2)));
     }
 
     #[test]
