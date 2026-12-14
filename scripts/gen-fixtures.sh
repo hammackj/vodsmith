@@ -39,6 +39,11 @@ gen_mov() {
     -metadata:s:a:0 title=Mix -metadata:s:a:1 title=Game -metadata:s:a:2 title=Voice \
     -metadata:s:a:0 handler_name=Mix -metadata:s:a:1 handler_name=Game -metadata:s:a:2 handler_name=Voice \
     "$f.tmp.mov"
+  # ffmpeg tags DNxHR video 'AVdh', which older GStreamer (1.24 on Ubuntu
+  # 24.04, as in CI) cannot map to a decoder. 'AVdn', the DNxHD tag, decodes the
+  # same stream on every version; the tag is the first sample entry's type,
+  # 12 bytes after the 'stsd' atom name.
+  perl -0777 -pi -e 's/(stsd.{12})AVdh/${1}AVdn/s or die "no AVdh sample entry\n"' "$f.tmp.mov"
   mv "$f.tmp.mov" "$f"
 }
 
