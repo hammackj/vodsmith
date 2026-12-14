@@ -108,7 +108,11 @@ impl Uploader {
     }
 
     pub(in crate::youtube) fn charge(&self, units: u32, what: &str) {
-        let _ = quota::update(&self.quota, |l| l.charge(now(), units, what));
+        // The call was made either way, so a ledger that cannot be saved
+        // does not fail it; it is logged so the count can be put right.
+        if let Err(e) = quota::update(&self.quota, |l| l.charge(now(), units, what)) {
+            tracing::warn!("could not count {units} quota units for {what}: {e}");
+        }
     }
 
     /// A failed call's error, marking the day used up on `quotaExceeded`.
@@ -117,7 +121,9 @@ impl Uploader {
         let body = r.text().unwrap_or_default();
         let e = api_error(status, &body);
         if e.reason() == Some("quotaExceeded") || e.reason() == Some("dailyLimitExceeded") {
-            let _ = quota::update(&self.quota, |l| l.exhausted = true);
+            if let Err(e) = quota::update(&self.quota, |l| l.exhausted = true) {
+                tracing::warn!("could not mark today's quota used up: {e}");
+            }
             let s = quota::Ledger::load(&self.quota).status(now());
             return YtError::Quota {
                 remaining: 0,
