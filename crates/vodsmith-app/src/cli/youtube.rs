@@ -34,13 +34,18 @@ pub enum YoutubeCmd {
     /// The channel signed in to and today's quota; with -p, the project's
     /// upload too.
     Status,
-    /// Today's quota. --limit sets the project's daily allowance when Google
-    /// raised it; --used corrects today's count.
+    /// Today's quota. --limit and --insert-limit set the project's daily
+    /// allowances of units and of video inserts when Google raised them;
+    /// --used and --inserts correct today's counts.
     Quota {
         #[arg(long)]
         limit: Option<u32>,
         #[arg(long)]
         used: Option<u32>,
+        #[arg(long)]
+        insert_limit: Option<u32>,
+        #[arg(long)]
+        inserts: Option<u32>,
     },
     /// Upload the project's last render (-p) with its title, description,
     /// tags and thumbnail. A future release date becomes the publish time;
@@ -129,7 +134,8 @@ pub enum YoutubeCmd {
         /// Keep the video's thumbnail.
         #[arg(long)]
         no_thumbnail: bool,
-        /// Upload the render when the project has no video yet (1,600 units).
+        /// Upload the render when the project has no video yet (one video
+        /// insert).
         #[arg(long)]
         upload: bool,
     },
@@ -179,7 +185,12 @@ pub fn run(cmd: YoutubeCmd, common: &Common) -> Result<()> {
             no_thumbnail,
             upload,
         } => prep(&files, common, dry_run, !no_thumbnail, upload),
-        YoutubeCmd::Quota { limit, used } => {
+        YoutubeCmd::Quota {
+            limit,
+            used,
+            insert_limit,
+            inserts,
+        } => {
             let l = quota::update(&files.quota, |l| {
                 if let Some(n) = limit {
                     l.limit = (n != quota::DAILY_LIMIT).then_some(n);
@@ -187,6 +198,13 @@ pub fn run(cmd: YoutubeCmd, common: &Common) -> Result<()> {
                 if let Some(n) = used {
                     l.used = n;
                     l.exhausted = false;
+                }
+                if let Some(n) = insert_limit {
+                    l.insert_limit = (n != quota::INSERT_LIMIT).then_some(n);
+                }
+                if let Some(n) = inserts {
+                    l.inserts = n;
+                    l.inserts_exhausted = false;
                 }
                 l.clone()
             })?;
@@ -196,7 +214,11 @@ pub fn run(cmd: YoutubeCmd, common: &Common) -> Result<()> {
             }
             println!("{}", s.line());
             for c in &l.log {
-                println!("  {:>5}  {}", c.units, c.what);
+                let unit = match c.pool {
+                    quota::Pool::Units => "",
+                    quota::Pool::Inserts => " insert",
+                };
+                println!("  {:>5}{unit}  {}", c.units, c.what);
             }
             Ok(())
         }
@@ -384,7 +406,11 @@ fn upload(files: &Files, common: &Common, opts: &UploadOptions, dry_run: bool) -
         if let Some(l) = &plan.playlist {
             println!("  playlist:  {l}");
         }
-        println!("  costs {} units; {}", plan.cost, quota.line());
+        println!(
+            "  costs 1 video insert and {} units; {}",
+            plan.cost,
+            quota.line()
+        );
         if let Some(id) = &plan.uploaded_as {
             println!("  already uploaded as https://youtu.be/{id} (needs --again)");
         }
@@ -910,7 +936,7 @@ fn prep(
             let plan = upload::plan(&dir, &project, &UploadOptions::default())
                 .map_err(|e| anyhow!("{e}"))?;
             println!(
-                "No video on YouTube yet. With --upload: {} ({:.1} GB), \"{}\", {}, {} units.",
+                "No video on YouTube yet. With --upload: {} ({:.1} GB), \"{}\", {}, 1 video insert and {} units.",
                 plan.video.display(),
                 plan.size as f64 / 1e9,
                 plan.title,

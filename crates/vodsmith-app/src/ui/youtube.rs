@@ -819,6 +819,7 @@ impl YoutubeUi {
                     connected,
                     busy,
                     remaining: ov.as_ref().map_or(0, |o| o.quota.remaining),
+                    inserts_left: ov.as_ref().map_or(0, |o| o.quota.inserts_left),
                     resets: &resets,
                 };
                 self.rows_ui(ui, rc, &mut actions);
@@ -1123,6 +1124,7 @@ impl YoutubeUi {
             connected,
             busy,
             remaining,
+            inserts_left,
             resets,
         } = rc;
         if self.running.as_ref().is_some_and(|r| r.dir == row.dir) {
@@ -1162,20 +1164,22 @@ impl YoutubeUi {
         }
         let cost = row.plan.as_ref().map_or(0, |p| p.cost);
         let resuming = row.state.session.is_some();
-        let ok = connected && row.plan.is_ok() && (resuming || remaining >= cost);
+        let ok =
+            connected && row.plan.is_ok() && (resuming || (inserts_left > 0 && remaining >= cost));
+        let needs = format!("1 video insert and {cost} units");
         let why = if !connected {
             "Connect to YouTube first".to_string()
         } else if let Err(e) = &row.plan {
             e.clone()
         } else if !ok {
-            format!("Not enough quota today ({cost} units needed)")
+            format!("Not enough quota today ({needs} needed)")
         } else {
-            format!("Costs {cost} units of today's quota")
+            format!("Takes {needs} of today's quota")
         };
         if connected && row.plan.is_ok() && !ok {
             // Not enough quota today: hold it for the reset.
             let why = format!(
-                "Not enough quota today ({cost} units needed): it uploads by itself after the reset ({resets})"
+                "Not enough quota today ({needs} needed): it uploads by itself after the reset ({resets})"
             );
             if widgets::button(ui, "Upload after reset")
                 .on_hover_text(why)
@@ -1336,7 +1340,10 @@ impl Action {
 struct RowCtx<'a> {
     connected: bool,
     busy: bool,
+    /// Units left today.
     remaining: u32,
+    /// `videos.insert` calls left today.
+    inserts_left: u32,
     resets: &'a str,
 }
 

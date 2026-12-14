@@ -14,7 +14,7 @@ use super::{
     CATEGORY, CHUNK, Plan, Privacy, UploadOptions, UploadState, load_state, mtime, save_state,
 };
 use crate::youtube::oauth::Auth;
-use crate::youtube::quota::{self, PLAYLIST_COST, THUMBNAIL_COST, UPLOAD_COST};
+use crate::youtube::quota::{self, PLAYLIST_COST, Pool, THUMBNAIL_COST};
 use crate::youtube::{Endpoints, Files, YtError, api_error, http_err, now};
 
 /// What [`Uploader::upload`] did.
@@ -108,28 +108,49 @@ impl Uploader {
     }
 
     pub(in crate::youtube) fn charge(&self, units: u32, what: &str) {
+        self.charge_to(Pool::Units, units, what);
+    }
+
+    fn charge_to(&self, pool: Pool, n: u32, what: &str) {
         // The call was made either way, so a ledger that cannot be saved
         // does not fail it; it is logged so the count can be put right.
-        if let Err(e) = quota::update(&self.quota, |l| l.charge(now(), units, what)) {
-            tracing::warn!("could not count {units} quota units for {what}: {e}");
+        let r = quota::update(&self.quota, |l| match pool {
+            Pool::Units => l.charge(now(), n, what),
+            Pool::Inserts => l.charge_insert(now(), what),
+        });
+        if let Err(e) = r {
+            tracing::warn!("could not count {n} quota {pool:?} for {what}: {e}");
         }
     }
 
-    /// A failed call's error, marking the day used up on `quotaExceeded`.
+    /// A failed call's error, marking the day's units used up on
+    /// `quotaExceeded`.
     pub(in crate::youtube) fn failed(&self, r: Response) -> YtError {
+        self.failed_in(r, Pool::Units)
+    }
+
+    /// A failed call's error, marking `pool` used up today on
+    /// `quotaExceeded`.
+    fn failed_in(&self, r: Response, pool: Pool) -> YtError {
         let status = r.status().as_u16();
         let body = r.text().unwrap_or_default();
         let e = api_error(status, &body);
         if e.reason() == Some("quotaExceeded") || e.reason() == Some("dailyLimitExceeded") {
-            if let Err(e) = quota::update(&self.quota, |l| l.exhausted = true) {
+            if let Err(e) = quota::update(&self.quota, |l| l.exhaust(pool)) {
                 tracing::warn!("could not mark today's quota used up: {e}");
             }
             let s = quota::Ledger::load(&self.quota).status(now());
-            return YtError::Quota {
-                remaining: 0,
-                limit: s.limit,
-                needed: UPLOAD_COST,
-                resets: s.resets_local,
+            return match pool {
+                Pool::Units => YtError::Quota {
+                    remaining: 0,
+                    limit: s.limit,
+                    needed: 1,
+                    resets: s.resets_local,
+                },
+                Pool::Inserts => YtError::UploadQuota {
+                    limit: s.insert_limit,
+                    resets: s.resets_local,
+                },
             };
         }
         e
@@ -190,9 +211,9 @@ impl Uploader {
                 .json(&body)
         })?;
         if !r.status().is_success() {
-            return Err(self.failed(r));
+            return Err(self.failed_in(r, Pool::Inserts));
         }
-        self.charge(UPLOAD_COST, what);
+        self.charge_to(Pool::Inserts, 1, what);
         let at = r
             .headers()
             .get("location")
@@ -342,7 +363,7 @@ impl Uploader {
             }
             None => {
                 let ledger = quota::Ledger::load(&self.quota);
-                ledger.ensure(now(), plan.cost)?;
+                ledger.ensure_upload(now(), plan.cost)?;
                 let s = self.start_session(plan, &what)?;
                 state = UploadState {
                     file: plan.video.clone(),

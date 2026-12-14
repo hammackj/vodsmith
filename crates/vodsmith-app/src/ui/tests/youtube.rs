@@ -68,7 +68,7 @@ fn the_uploads_window_lists_rendered_videos_and_needs_a_sign_in() {
     assert!(ed.has_label_containing("brightvale-01.mp4"));
     assert!(ed.has_label("Not connected."));
     assert!(ed.has_label_containing("youtube-client.json"));
-    assert!(ed.has_label_containing("6 uploads left today"));
+    assert!(ed.has_label_containing("100 uploads left today"));
     assert!(ed.has_label("not uploaded"));
 
     // Signed in (the files a `vodsmith youtube connect` leaves).
