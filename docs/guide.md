@@ -840,6 +840,61 @@ CLI equivalents: `vodsmith render`, `vodsmith thumbnails`, `vodsmith export-text
 File > **YouTube uploads…** (or `vodsmith youtube …`) works with the channel
 signed in with `vodsmith youtube connect`.
 
+#### Setting up: your own Google Cloud project
+
+VODsmith ships no Google credentials. Each user makes their own OAuth client
+in Google Cloud, once, and VODsmith talks to YouTube as that client. It is
+free and takes about 15 minutes. Your own project means your own quota, and
+nobody else's uploads count against it.
+
+1. **Create a project.** In the [Google Cloud console](https://console.cloud.google.com/),
+   use the project picker at the top: *New project*, any name ("VODsmith").
+2. **Turn on the API.** *APIs & Services > Library*, search for
+   **YouTube Data API v3**, *Enable*.
+3. **Set up the sign-in screen.** *Google Auth Platform* (older consoles:
+   *OAuth consent screen*):
+   - *Branding*: an app name and your email as the support and developer
+     contact.
+   - *Audience*: user type **External**. While it is in **Testing**, add
+     the Google account that owns the channel under *Test users*. A brand
+     account channel is reached through the Google account that manages it,
+     so add that account.
+   - *Data access*: you can leave the scopes empty. VODsmith asks for
+     `youtube.upload` and `youtube` when you sign in.
+4. **Make the client.** *Clients > Create client*, application type
+   **Desktop app**, any name, then **Download JSON**. That is the
+   `client_secret_….json` file.
+5. **Connect.** `vodsmith youtube connect --client ~/Downloads/client_secret_….json`.
+   VODsmith copies the file into its config folder
+   (`~/.config/vodsmith/youtube-client.json`) and opens the browser.
+   - Google warns that it *hasn't verified this app*. That is expected for
+     your own project: choose *Continue*.
+   - Pick the channel to upload to. A brand account channel appears in the
+     list too.
+   - Allow the access. The sign-in token is saved next to the client file,
+     readable only by you.
+
+`vodsmith youtube status` (or the File > YouTube uploads… window) then
+shows the channel and today's quota.
+
+Things to know about a personal project:
+
+- **Uploads are private** until the project passes YouTube's
+  [API compliance audit](https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits).
+  The same audit is how you ask for more quota. Until then, publish them
+  in Studio.
+- **Testing mode signs you out after 7 days.** Google expires a Testing
+  project's sign-in a week after it was given, so uploads then fail until you
+  run `vodsmith youtube connect` again. To stop that, set the project to
+  **In production** under *Audience*.
+  - It keeps working unverified for your own account; you will see the same
+    warning when you sign in.
+  - Google's verification is only needed to open the app to the public.
+- **Don't share your client file or put it in a repository.** Anyone with it
+  can use your project's quota, and your project answers to YouTube's API
+  policies for everything done with it. Each person running VODsmith should
+  make their own project.
+
 - **Upload** a rendered video with its title, description (without the
   `Tags:` line; tags go in YouTube's own field), tags and thumbnail
   (`vodsmith youtube upload -p DIR`, `--dry-run` first). Until the Google
