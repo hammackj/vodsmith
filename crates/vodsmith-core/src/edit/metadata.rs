@@ -122,6 +122,18 @@ pub fn set_guide_url(p: &mut Project, url: Option<String>) -> Result<EditCommand
     Ok(EditCommand::SetGuideUrl { url: old })
 }
 
+/// `SetYoutubeChannel`: empty clears it (the series' or default channel).
+pub fn set_youtube_channel(
+    p: &mut Project,
+    channel: Option<String>,
+) -> Result<EditCommand, EditError> {
+    let channel = channel
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    let old = std::mem::replace(&mut p.metadata.youtube_channel, channel);
+    Ok(EditCommand::SetYoutubeChannel { channel: old })
+}
+
 /// `SetSeriesLogo`: logo 1 is stored as `None`.
 pub fn set_series_logo(p: &mut Project, number: Option<u32>) -> Result<EditCommand, EditError> {
     if number == Some(0) {
@@ -385,6 +397,26 @@ mod tests {
             inv,
             EditCommand::SetGuideUrl {
                 url: Some(url.into())
+            }
+        );
+    }
+
+    #[test]
+    fn the_youtube_channel_is_set_and_cleared() {
+        let mut p = crate::model::Project::new(crate::model::ProjectSettings::new(
+            crate::time::FrameRate::new(60, 1),
+            1920,
+            1080,
+        ));
+        let inv = set_youtube_channel(&mut p, Some(" second ".into())).unwrap();
+        assert_eq!(p.metadata.youtube_channel.as_deref(), Some("second"));
+        assert_eq!(inv, EditCommand::SetYoutubeChannel { channel: None });
+        let inv = set_youtube_channel(&mut p, Some(String::new())).unwrap();
+        assert_eq!(p.metadata.youtube_channel, None);
+        assert_eq!(
+            inv,
+            EditCommand::SetYoutubeChannel {
+                channel: Some("second".into())
             }
         );
     }

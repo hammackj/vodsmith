@@ -321,6 +321,7 @@ impl EditCommand {
             | E::SetReleaseDate { .. }
             | E::SetSeriesLogo { .. }
             | E::SetGuideUrl { .. }
+            | E::SetYoutubeChannel { .. }
             | E::SetSummary { .. }
             | E::SetTitleOptions { .. }
             | E::SetEpisode { .. }
@@ -786,6 +787,10 @@ impl EditCommand {
             EditCommand::SetGuideUrl { url } => match url {
                 Some(u) => format!("Written guide {}", u.trim()),
                 None => "Clear the written guide link".to_string(),
+            },
+            EditCommand::SetYoutubeChannel { channel } => match channel {
+                Some(c) => format!("Upload to the YouTube channel {}", c.trim()),
+                None => "Upload to the series' YouTube channel".to_string(),
             },
             EditCommand::SetSummary { text } => match text {
                 Some(_) => "Set the summary".to_string(),

@@ -538,6 +538,12 @@ pub enum EditCommand {
     SetGuideUrl {
         url: Option<String>,
     },
+    /// Sets the YouTube channel (its id in the channel list) the video
+    /// uploads to instead of its series' or the default one; `None` clears
+    /// it.
+    SetYoutubeChannel {
+        channel: Option<String>,
+    },
     /// Sets the video's summary; `None` clears it.
     SetSummary {
         text: Option<String>,
@@ -589,6 +595,7 @@ impl EditCommand {
             | E::SetReleaseDate { .. }
             | E::SetSeriesLogo { .. }
             | E::SetGuideUrl { .. }
+            | E::SetYoutubeChannel { .. }
             | E::SetSummary { .. }
             | E::SetEpisode { .. }
             | E::AddShort { .. }

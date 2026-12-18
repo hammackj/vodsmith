@@ -62,6 +62,11 @@ pub struct EpisodeArgs {
     /// gets a "Written guide:" line with it. Empty clears it.
     #[arg(long, value_name = "URL")]
     pub guide_url: Option<String>,
+    /// The YouTube channel the video uploads to (its id from `vodsmith
+    /// youtube channels`) instead of its series' or the default one. Empty
+    /// clears it.
+    #[arg(long, value_name = "ID", value_parser = super::series::channel_arg)]
+    pub youtube_channel: Option<String>,
     /// A title idea for the user to pick on the series page or in the
     /// Episode panel; repeat it, best first. For an episode of a
     /// series give only the episode title (the subtitle). Replaces the ideas
@@ -88,6 +93,9 @@ struct EpisodeOut {
     series_logo: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     guide_url: Option<String>,
+    /// The YouTube channel it chose (else its series' or the default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    youtube_channel: Option<String>,
     /// Title ideas waiting for the user to pick one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     title_ideas: Vec<String>,
@@ -107,6 +115,19 @@ pub fn run(args: EpisodeArgs, common: &Common) -> Result<()> {
         let options = args.title_idea.clone();
         execute(common, &args.write, move |_| {
             Ok(EditCommand::SetTitleOptions { options })
+        })?;
+        if only_extras
+            && args.series_logo.is_none()
+            && args.guide_url.is_none()
+            && args.youtube_channel.is_none()
+        {
+            return Ok(());
+        }
+    }
+    if let Some(c) = args.youtube_channel.as_deref() {
+        let channel = Some(c.to_string()).filter(|c| !c.is_empty());
+        execute(common, &args.write, move |_| {
+            Ok(EditCommand::SetYoutubeChannel { channel })
         })?;
         if only_extras && args.series_logo.is_none() && args.guide_url.is_none() {
             return Ok(());
@@ -186,6 +207,7 @@ fn show(common: &Common) -> Result<()> {
         render_file_name: default_render_name(m),
         series_logo: m.series_logo.unwrap_or(1),
         guide_url: m.guide_url.clone(),
+        youtube_channel: m.youtube_channel.clone(),
         title_ideas: m.title_options.clone(),
     };
     if common.json {
@@ -211,6 +233,9 @@ fn show(common: &Common) -> Result<()> {
     }
     if let Some(u) = &out.guide_url {
         println!("guide     {u}");
+    }
+    if let Some(c) = &out.youtube_channel {
+        println!("channel   {c} (YouTube)");
     }
     for (i, idea) in out.title_ideas.iter().enumerate() {
         println!("idea {}    {idea}", i + 1);
