@@ -18,6 +18,7 @@
 //! `<config>/youtube-client.json`.
 
 pub mod channel;
+pub mod channels;
 pub mod held;
 pub mod oauth;
 pub mod quota;
@@ -128,36 +129,89 @@ impl Default for Endpoints {
     }
 }
 
-/// The files of the YouTube setup, all in the config folder.
+/// The files of the YouTube setup for one channel, all in the config
+/// folder (see [`channels`] for the layout).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Files {
     /// The OAuth client (`client_secret_*.json` from Google Cloud).
     pub client: PathBuf,
     /// The refresh token (0600).
     pub token: PathBuf,
-    /// The quota ledger.
+    /// The quota ledger (of the client: shared by the channels using it).
     pub quota: PathBuf,
-    /// Uploads waiting for the next quota day ([`held`]).
+    /// Uploads waiting for the next quota day ([`held`]), of every channel.
     pub held: PathBuf,
+    /// The config folder.
+    pub config: PathBuf,
+    /// The channel (its id in the list); `None` in the one-channel layout.
+    pub channel: Option<String>,
 }
 
 impl Files {
+    /// The one-channel layout in `dir` (`youtube-token.json`), as before
+    /// channels; with no channel list yet it is what every channel resolves
+    /// to.
     pub fn in_dir(dir: &Path) -> Files {
         Files {
             client: dir.join("youtube-client.json"),
             token: dir.join("youtube-token.json"),
             quota: dir.join("youtube-quota.json"),
             held: dir.join("youtube-held.json"),
+            config: dir.to_path_buf(),
+            channel: None,
         }
     }
 
-    /// In `<config>` (`VODSMITH_CONFIG_DIR` or `~/.config/vodsmith`).
+    /// The default channel's files in `<config>` (`VODSMITH_CONFIG_DIR` or
+    /// `~/.config/vodsmith`), after moving a one-channel setup into the
+    /// channel list.
     pub fn default_files() -> Option<Files> {
-        vodsmith_media::library::config_dir().map(|d| Files::in_dir(&d))
+        let config = vodsmith_media::library::config_dir()?;
+        if let Err(e) = channels::migrate(&config) {
+            tracing::warn!("moving the YouTube sign-in into the channel list: {e}");
+        }
+        Some(channels::resolve(&config, None).unwrap_or_else(|e| {
+            tracing::warn!("{e}");
+            Files::in_dir(&config)
+        }))
+    }
+
+    /// The files of channel `id` (`None`: the default channel) in this
+    /// config folder.
+    pub fn for_channel(&self, id: Option<&str>) -> Result<Files, YtError> {
+        channels::resolve(&self.config, id)
+    }
+
+    /// The files of the channel the project in `dir` uploads to: its own
+    /// choice, its series', else the default channel.
+    pub fn for_project(&self, dir: &Path) -> Result<Files, YtError> {
+        self.for_channel(project_channel(dir).as_deref())
     }
 }
 
-/// The setup and today's quota, for `youtube_status` and the editor.
+/// The channel the project in `dir` chose (or its series did); `None` is the
+/// default channel (also when the project cannot be read).
+pub fn project_channel(dir: &Path) -> Option<String> {
+    let p = vodsmith_core::io::load(&vodsmith_core::io::ProjectPaths::new(dir)).ok()?;
+    vodsmith_media::library::youtube_channel_for(dir, &p.metadata)
+}
+
+/// One channel of [`Overview`].
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ChannelOverview {
+    pub id: String,
+    pub title: Option<String>,
+    pub default: bool,
+    /// Signed in (its token is stored).
+    pub connected: bool,
+    /// It has its own OAuth client (and quota).
+    pub own_client: bool,
+    /// Its client's quota today.
+    pub quota: quota::Status,
+}
+
+/// The setup and today's quota, for `youtube_status` and the editor: the
+/// default channel's, and every channel's.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Overview {
     /// The OAuth client file is in place.
@@ -166,15 +220,34 @@ pub struct Overview {
     pub connected: bool,
     pub channel: Option<String>,
     pub quota: quota::Status,
+    /// Every channel of the list (empty in the one-channel layout).
+    pub channels: Vec<ChannelOverview>,
 }
 
 pub fn overview(files: &Files) -> Overview {
     let token = oauth::load_token(&files.token);
+    let reg = channels::Registry::load(&files.config);
+    let channels = reg
+        .channels
+        .iter()
+        .map(|c| {
+            let f = channels::files_of(&files.config, c);
+            ChannelOverview {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                default: reg.is_default(&c.id),
+                connected: oauth::load_token(&f.token).is_some(),
+                own_client: c.own_client,
+                quota: quota::Ledger::load(&f.quota).status(now()),
+            }
+        })
+        .collect();
     Overview {
         client: files.client.is_file(),
         connected: token.is_some(),
         channel: token.and_then(|t| t.channel_title),
         quota: quota::Ledger::load(&files.quota).status(now()),
+        channels,
     }
 }
 
@@ -193,6 +266,7 @@ pub fn fill_channel(files: &Files, ep: Endpoints) -> Result<Option<String>, YtEr
     // The lookup may have refreshed the access token: build on what is
     // saved now.
     let mut t = oauth::load_token(&files.token).unwrap_or(saved);
+    channels::remember_title(files, &id, &title);
     t.channel_id = Some(id);
     t.channel_title = Some(title.clone());
     oauth::save_token(&files.token, &t)?;
@@ -238,3 +312,5 @@ pub(crate) fn api_error(status: u16, body: &str) -> YtError {
 
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+mod multi_channel_tests;

@@ -341,6 +341,30 @@ pub fn playlist_for(
     }
 }
 
+/// The YouTube channel (its id in the channel list) the project in
+/// `project_dir` uploads to: its own choice, else its series' (for a short
+/// made from an episode, that episode's series), else `None` (the default
+/// channel).
+pub fn youtube_channel_for(
+    project_dir: &Path,
+    meta: &vodsmith_core::model::VideoMetadata,
+) -> Option<String> {
+    let own = |c: &Option<String>| {
+        c.as_ref()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+    };
+    if let Some(c) = own(&meta.youtube_channel) {
+        return Some(c);
+    }
+    let id = match &meta.series {
+        Some(id) => id.clone(),
+        None => crate::videos::short_source(project_dir)?.series?,
+    };
+    let list = crate::series::SeriesList::for_project(project_dir).ok()?;
+    own(&list.get(&id)?.youtube_channel)
+}
+
 /// Writes `bytes` to `path` atomically: temp file next to it, fsync, rename,
 /// fsync the directory. Creates the parent directory. The temp file's name
 /// is this process's and this call's own, so writers of the same file never
@@ -456,6 +480,29 @@ mod tests {
         assert_eq!(playlist_for(&ep, &meta), None, "a series it cannot find");
         meta.series = None;
         assert_eq!(playlist_for(&ep, &meta), None, "no series and not a short");
+    }
+
+    #[test]
+    fn an_episode_uploads_to_its_own_or_its_series_channel() {
+        let t = tempfile::tempdir().unwrap();
+        let series = t.path().join("soh");
+        let ep = series.join("episodes/ep001");
+        std::fs::create_dir_all(&ep).unwrap();
+        std::fs::write(
+            crate::series::series_file(&series),
+            r#"{"id":"soh","name":"Spirit of Brightvale","youtube_channel":"second"}"#,
+        )
+        .unwrap();
+        let mut meta = vodsmith_core::model::VideoMetadata {
+            series: Some("soh".into()),
+            ..Default::default()
+        };
+        assert_eq!(youtube_channel_for(&ep, &meta).as_deref(), Some("second"));
+        meta.youtube_channel = Some("main".into());
+        assert_eq!(youtube_channel_for(&ep, &meta).as_deref(), Some("main"));
+        meta.youtube_channel = Some("  ".into());
+        meta.series = Some("other".into());
+        assert_eq!(youtube_channel_for(&ep, &meta), None, "blank and no series");
     }
 
     #[test]

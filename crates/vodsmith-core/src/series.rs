@@ -75,6 +75,10 @@ pub struct Series {
     /// playlists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shorts_playlist: Option<String>,
+    /// The YouTube channel (its id in VODsmith's channel list) the series'
+    /// videos upload to; `None` is the default channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube_channel: Option<String>,
 }
 
 /// The layout of a short video (`crate::shortvideo`): the logo's place and

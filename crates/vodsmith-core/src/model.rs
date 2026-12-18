@@ -334,6 +334,10 @@ pub struct VideoMetadata {
     /// description gets a "Written guide:" line with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guide_url: Option<String>,
+    /// The YouTube channel (its id in VODsmith's channel list) this video
+    /// uploads to, instead of its series' channel or the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube_channel: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
