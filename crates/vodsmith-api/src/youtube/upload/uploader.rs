@@ -86,10 +86,12 @@ impl Uploader {
         })
     }
 
-    pub fn from_default() -> Result<Uploader, YtError> {
+    /// For the channel the project in `dir` uploads to (its own choice, its
+    /// series', else the default channel), from the user's config.
+    pub fn for_project(dir: &Path) -> Result<Uploader, YtError> {
         let files =
             Files::default_files().ok_or_else(|| YtError::Invalid("no config folder".into()))?;
-        Uploader::new(&files, Endpoints::default())
+        Uploader::new(&files.for_project(dir)?, Endpoints::default())
     }
 
     pub(in crate::youtube) fn ep(&self) -> &Endpoints {

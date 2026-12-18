@@ -355,7 +355,7 @@ fn upload_one(
 ) -> Result<vodsmith_api::youtube::upload::Uploaded, (String, bool)> {
     use vodsmith_api::youtube::upload::{Uploader, upload_unscheduled};
     let err = |e: vodsmith_api::youtube::YtError| (e.to_string(), e.is_quota());
-    let up = Uploader::from_default().map_err(err)?;
+    let up = Uploader::for_project(dir).map_err(err)?;
     let done = upload_unscheduled(
         &up,
         dir,
