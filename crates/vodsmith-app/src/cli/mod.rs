@@ -335,10 +335,10 @@ pub enum Command {
     #[cfg(feature = "nox")]
     #[command(subcommand)]
     Nox(nox::NoxCmd),
-    /// Upload rendered episodes to YouTube: sign in once (`connect`), then
-    /// `upload -p DIR`; `quota` shows how many uploads are left today.
-    #[command(subcommand)]
-    Youtube(youtube::YoutubeCmd),
+    /// Upload rendered episodes to YouTube: sign in once per channel
+    /// (`connect`), then `upload -p DIR`; `quota` shows how many uploads are
+    /// left today, `channels` lists the channels.
+    Youtube(youtube::YoutubeArgs),
     /// Offline media: which recordings are online, and the folders searched
     /// for moved ones.
     #[command(subcommand)]
@@ -581,7 +581,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Library(args) => library::run(args, &common),
         #[cfg(feature = "nox")]
         Command::Nox(cmd) => nox::run(cmd, &common),
-        Command::Youtube(cmd) => youtube::run(cmd, &common),
+        Command::Youtube(args) => youtube::run(args, &common),
         Command::Media(cmd) => relink::run_media(cmd, &common),
         Command::Relink(args) => relink::run(args, &common),
         Command::Status => status(&common),
