@@ -167,7 +167,10 @@ impl VodsmithApp {
         // Dropping stops the engine thread and releases the project lock.
         let was_open = self.open.take().is_some();
         if let Some(dir) = handoff {
-            vodsmith_api::preparer::global().enqueue_on(self.rt.handle(), dir);
+            vodsmith_api::preparer::global().enqueue_on(self.rt.handle(), dir.clone());
+            if !self.handed_off.contains(&dir) {
+                self.handed_off.push(dir);
+            }
         }
         self.live.clear();
         // A render may have moved a series counter on; episodes were edited.

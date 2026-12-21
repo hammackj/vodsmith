@@ -277,6 +277,9 @@ pub struct VodsmithApp {
     toasts: Vec<Toast>,
     dialogs: FolderDialogs,
     rt: tokio::runtime::Runtime,
+    /// Projects handed to the background preparer on [`rt`](Self::rt) when
+    /// they closed with jobs unfinished: released before `rt` goes.
+    handed_off: Vec<std::path::PathBuf>,
     poll_until: Instant,
     dev: DevHooks,
     /// Where the engine plays audio (`Fake` in the UI tests).
@@ -285,6 +288,17 @@ pub struct VodsmithApp {
     live: vodsmith_api::live::LiveFile,
     /// The agent's requests to the editor.
     editor_box: vodsmith_api::editor::EditorBox,
+}
+
+/// The runtime's shutdown waits for its blocking work, and the preparer's
+/// work waits for jobs that run on the runtime: stop what this editor handed
+/// off first (its jobs stay saved and resume next time), or dropping hangs.
+impl Drop for VodsmithApp {
+    fn drop(&mut self) {
+        for dir in std::mem::take(&mut self.handed_off) {
+            vodsmith_api::preparer::global().release(&dir);
+        }
+    }
 }
 
 impl VodsmithApp {
@@ -388,6 +402,7 @@ impl VodsmithApp {
             toasts: Vec::new(),
             dialogs: FolderDialogs::new(),
             rt,
+            handed_off: Vec::new(),
             poll_until: Instant::now(),
             dev: DevHooks::from_env(),
             audio,
