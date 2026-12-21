@@ -71,7 +71,7 @@ impl VodsmithMcp {
     }
 
     #[tool(
-        description = "YouTube uploads: whether VODsmith is signed in to a channel (and which), and today's API quota as VODsmith counted it: the two daily allowances, video inserts (100 unless raised; one per upload) and the units the other calls share (10,000 unless raised), used and left of each, how many uploads with a thumbnail still fit (one insert and 50 units each) and when it resets (midnight Pacific). Works with no episode open. Read-only; the user uploads with `vodsmith youtube upload -p DIR` or from the editor.",
+        description = "YouTube uploads: whether VODsmith is signed in to a channel (and which), every connected channel (`channels`: VODsmith's id, name, whether it is the default, whether it has its own OAuth client, and its client's quota; channels sharing a client share one quota; a series or episode picks its channel, else the default), and today's API quota of the default channel as VODsmith counted it: the two daily allowances, video inserts (100 unless raised; one per upload) and the units the other calls share (10,000 unless raised), used and left of each, how many uploads with a thumbnail still fit (one insert and 50 units each) and when it resets (midnight Pacific). Works with no episode open. Read-only; the user uploads with `vodsmith youtube upload -p DIR` or from the editor.",
         annotations(read_only_hint = true)
     )]
     async fn youtube_status(&self) -> CallToolResult {

@@ -837,8 +837,9 @@ CLI equivalents: `vodsmith render`, `vodsmith thumbnails`, `vodsmith export-text
 
 ### YouTube: upload, link and update
 
-File > **YouTube uploads…** (or `vodsmith youtube …`) works with the channel
-signed in with `vodsmith youtube connect`.
+File > **YouTube uploads…** (or `vodsmith youtube …`) works with the
+channels signed in with `vodsmith youtube connect`: one, or several (see
+[Several channels](#several-channels)).
 
 #### Setting up: your own Google Cloud project
 
@@ -876,6 +877,41 @@ nobody else's uploads count against it.
 
 `vodsmith youtube status` (or the File > YouTube uploads… window) then
 shows the channel and today's quota.
+
+#### Several channels
+
+Each `vodsmith youtube connect` (or **Connect another channel…** in the
+uploads window) signs in to one channel: pick it on Google's channel list
+when it asks. The first one becomes the **default** channel; signing in to
+another adds it, and signing in again to one already on the list replaces
+its sign-in.
+
+- `vodsmith youtube channels` lists them: VODsmith's id for each (made from
+  the channel's name; `connect --name ID` picks it), the default (`*`) and
+  the quota left. `channels default ID`, `channels rename ID NEW` (the series
+  that chose it follow) and `channels remove ID` (or **Make default** and
+  **Remove** in the window) change the list. Removing one forgets its
+  sign-in; its videos stay on YouTube.
+- **Which channel a video goes to**: its own choice (`vodsmith episode
+  --youtube-channel ID`), else its series' (`vodsmith series edit ID
+  --youtube-channel CH`, or *YouTube channel* in the series dialog), else
+  the default channel. Uploads, the render queue's "Upload when done", held
+  uploads, linking, refresh and updates all use that channel's sign-in. Every
+  `vodsmith youtube` command also takes `--channel ID` to choose one.
+- **Quota is per Google Cloud project, not per channel.** Channels signed in
+  with the same client share its 100 uploads and 10,000 units a day. A
+  channel can have its own client instead (another Google Cloud project,
+  with its own quota): `vodsmith youtube connect --own-client FILE`. Only do
+  that with projects you run yourself; you do not need one per channel.
+- The window lists the channels with their quota, and each video's row says
+  which channel it goes to. The render queue shows it too on entries that
+  upload when done.
+- The files: `~/.config/vodsmith/youtube/channels.json` (the list),
+  `youtube/channels/<id>/token.json` (each sign-in, readable only by you) and,
+  for a channel with its own client, its `client.json`. A setup from before
+  channels (one `youtube-token.json`) moves into the list as the default
+  channel the first time a newer VODsmith runs; older versions then see no
+  sign-in.
 
 Things to know about a personal project:
 

@@ -54,8 +54,8 @@ keys, analysis, export, agent and CLI reference.
   thumbnail candidates; a render queue for several videos.
 - **YouTube workflow**: series and episodes in a library, thumbnail templates
   (drawn natively or exported to Krita), 9:16 Shorts with a keyframed crop,
-  member credit-roll outros, and uploads through the YouTube Data API (with
-  your own Google OAuth client; see
+  member credit-roll outros, and uploads through the YouTube Data API to one
+  channel or several (with your own Google OAuth client; see
   [Setting up](docs/guide.md#setting-up-your-own-google-cloud-project)).
 - **Agent integration**: an MCP server (stdio and Streamable HTTP) and a CLI
   with `--json` output over the same edit commands, so an agent such as

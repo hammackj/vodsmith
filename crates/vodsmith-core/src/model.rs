@@ -1191,6 +1191,7 @@ mod tests {
             title_options: vec!["Ogre".into()],
             series_logo: Some(2),
             guide_url: Some("https://example.com/guide".into()),
+            youtube_channel: Some("second".into()),
         };
         p.next_id = 14;
         p

@@ -12,6 +12,10 @@
 //! An upload today's quota cannot take is held, not failed: it is saved in
 //! `youtube-held.json` and starts by itself once the quota has reset, also
 //! after the editor was closed and opened again.
+//!
+//! With several channels each video goes to its own channel (its choice,
+//! its series', else the default), with that channel's sign-in and its
+//! client's quota; the top of the window lists the channels.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +27,9 @@ use egui::{Context, Id, RichText, vec2};
 use vodsmith_api::youtube::channel::{self as ytchannel, Changes, Proposal, Pushed};
 use vodsmith_api::youtube::held::{self, Held};
 use vodsmith_api::youtube::upload::{self, Plan, UploadOptions, UploadState, Uploaded, Uploader};
-use vodsmith_api::youtube::{self as yt, Endpoints, Files, Overview, oauth};
+use vodsmith_api::youtube::{
+    self as yt, ChannelOverview, Endpoints, Files, Overview, channels, oauth,
+};
 use vodsmith_core::time::unix_secs_i64 as now;
 use vodsmith_media::series::SeriesList;
 
@@ -38,6 +44,8 @@ pub struct Row {
     pub state: UploadState,
     /// For a linked video: what differs from YouTube's last snapshot.
     pub changes: Option<Changes>,
+    /// The channel it chose (or its series did); `None` is the default.
+    pub channel: Option<String>,
 }
 
 struct Running {
@@ -100,6 +108,8 @@ pub struct YoutubeUi {
     /// The row whose "Update on YouTube…" is open, and its thumbnail tick.
     confirm: Option<(PathBuf, bool)>,
     pushing: Option<(PathBuf, Receiver<Result<Pushed, String>>)>,
+    /// The channel whose "Remove" waits for its confirmation.
+    confirm_remove: Option<String>,
 }
 
 enum LoginMsg {
@@ -138,6 +148,7 @@ impl Default for YoutubeUi {
             refreshed: false,
             confirm: None,
             pushing: None,
+            confirm_remove: None,
         }
     }
 }
@@ -192,6 +203,7 @@ fn list(library: Option<PathBuf>) -> Vec<Row> {
             Some(Row {
                 plan: upload::plan(&dir, &project, &UploadOptions::default())
                     .map_err(|e| e.to_string()),
+                channel: vodsmith_media::library::youtube_channel_for(&dir, &project.metadata),
                 changes: state
                     .video_id
                     .as_ref()
@@ -202,6 +214,39 @@ fn list(library: Option<PathBuf>) -> Vec<Row> {
             })
         })
         .collect()
+}
+
+/// The files of every channel that is signed in (the one-channel layout's
+/// sign-in when there is no list).
+fn connected_channels(base: &Files) -> Vec<Files> {
+    let reg = channels::Registry::load(&base.config);
+    if reg.channels.is_empty() {
+        let legacy = Files::in_dir(&base.config);
+        let f = if base.token.exists() {
+            base.clone()
+        } else {
+            legacy
+        };
+        return if f.token.exists() {
+            vec![f]
+        } else {
+            Vec::new()
+        };
+    }
+    reg.channels
+        .iter()
+        .map(|c| channels::files_of(&base.config, c))
+        .filter(|f| f.token.exists())
+        .collect()
+}
+
+/// The channel of the overview a row with `channel` uploads to: that one,
+/// else the default.
+fn channel_of<'a>(ov: &'a Overview, channel: Option<&str>) -> Option<&'a ChannelOverview> {
+    match channel {
+        Some(id) => ov.channels.iter().find(|c| c.id == id),
+        None => ov.channels.iter().find(|c| c.default),
+    }
 }
 
 fn gb(bytes: u64) -> String {
@@ -239,10 +284,24 @@ impl YoutubeUi {
         let (ep, library) = (self.endpoints.clone(), self.library.clone());
         std::thread::spawn(move || {
             let r = (|| -> Result<Vec<Proposal>, String> {
-                let up = Uploader::new(&files, ep).map_err(|e| e.to_string())?;
-                let videos = up.uploads().map_err(|e| e.to_string())?;
-                let cands = ytchannel::candidates(library.as_deref());
-                Ok(ytchannel::propose(&cands, &videos))
+                let all = ytchannel::candidates(library.as_deref());
+                let mut out = Vec::new();
+                // Each channel's videos against the projects that upload to it.
+                for f in connected_channels(&files) {
+                    let up = Uploader::new(&f, ep.clone()).map_err(|e| e.to_string())?;
+                    let videos = up.uploads().map_err(|e| e.to_string())?;
+                    let cands: Vec<_> = all
+                        .iter()
+                        .filter(|c| {
+                            files
+                                .for_project(&c.dir)
+                                .is_ok_and(|p| p.channel == f.channel)
+                        })
+                        .cloned()
+                        .collect();
+                    out.extend(ytchannel::propose(&cands, &videos));
+                }
+                Ok(out)
             })();
             let _ = tx.send(r);
         });
@@ -286,7 +345,7 @@ impl YoutubeUi {
         let Some(files) = self.files() else {
             return false;
         };
-        if !files.token.exists() {
+        if connected_channels(&files).is_empty() {
             return false;
         }
         if self.refreshing.is_some() || dirs.is_empty() {
@@ -295,9 +354,25 @@ impl YoutubeUi {
         let (tx, rx) = channel();
         let ep = self.endpoints.clone();
         std::thread::spawn(move || {
-            let r = Uploader::new(&files, ep)
-                .and_then(|u| u.refresh(&dirs))
-                .map(|r| r.read)
+            // Each channel reads its own videos with its own sign-in.
+            let mut groups: Vec<(Files, Vec<PathBuf>)> = Vec::new();
+            for d in dirs {
+                let Ok(f) = files.for_project(&d) else {
+                    continue;
+                };
+                match groups.iter_mut().find(|(g, _)| *g == f) {
+                    Some((_, v)) => v.push(d),
+                    None => groups.push((f, vec![d])),
+                }
+            }
+            let r = groups
+                .iter()
+                .filter(|(f, _)| f.token.exists())
+                .try_fold(0, |n, (f, d)| {
+                    Uploader::new(f, ep.clone())
+                        .and_then(|u| u.refresh(d))
+                        .map(|r| n + r.read)
+                })
                 .map_err(|e| e.to_string());
             let r = match r {
                 Err(e) if quiet => {
@@ -318,6 +393,7 @@ impl YoutubeUi {
         let (ep, d) = (self.endpoints.clone(), dir.clone());
         std::thread::spawn(move || {
             let r = (|| -> Result<Pushed, String> {
+                let files = files.for_project(&d).map_err(|e| e.to_string())?;
                 let up = Uploader::new(&files, ep).map_err(|e| e.to_string())?;
                 let project = vodsmith_core::io::load(&vodsmith_core::io::ProjectPaths::new(&d))
                     .map_err(|e| format!("{e:#}"))?;
@@ -534,6 +610,9 @@ impl YoutubeUi {
                 (e.to_string(), e.is_quota(), restart)
             };
             let r = (|| -> Result<Uploaded, (String, bool, bool)> {
+                // The project's channel, as it is when the upload starts (a
+                // held upload too).
+                let files = files.for_project(&d).map_err(yt_err)?;
                 let up = Uploader::new(&files, ep).map_err(yt_err)?;
                 let mut progress = |a, b| {
                     s.store(a, Ordering::Relaxed);
@@ -578,20 +657,18 @@ impl YoutubeUi {
         let ep = self.endpoints.clone();
         std::thread::spawn(move || {
             let r = (|| -> Result<String, String> {
-                let client = oauth::load_client(&files.client).map_err(|e| e.to_string())?;
+                // The shared client; the channel signed in to joins the list
+                // (signing in again to one on it replaces its sign-in).
+                let shared = Files::in_dir(&files.config);
+                let client = oauth::load_client(&shared.client).map_err(|e| e.to_string())?;
                 let login = oauth::begin(&ep, &client).map_err(|e| e.to_string())?;
                 let _ = tx.send(LoginMsg::Url(login.url.clone()));
-                let mut token = login
+                let token = login
                     .finish(&yt::Http::new(), Duration::from_secs(300))
                     .map_err(|e| e.to_string())?;
-                // A new sign-in may be another channel: look it up again.
-                token.channel_id = None;
-                token.channel_title = None;
-                oauth::save_token(&files.token, &token).map_err(|e| e.to_string())?;
-                Ok(yt::fill_channel(&files, ep)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "YouTube".into()))
+                let added = channels::add(&files.config, token, None, None, ep)
+                    .map_err(|e| e.to_string())?;
+                Ok(added.channel.label())
             })();
             let _ = tx.send(LoginMsg::Done(r));
         });
@@ -845,7 +922,11 @@ impl YoutubeUi {
         actions: &mut Vec<Action>,
     ) {
         let connected = ov.is_some_and(|o| o.connected);
+        if let Some(o) = ov.filter(|o| !o.channels.is_empty()) {
+            self.channels_ui(ui, o, busy, actions);
+        }
         match ov {
+            Some(o) if !o.channels.is_empty() => {}
             Some(o) if o.connected => {
                 ui.label(
                     RichText::new(format!(
@@ -888,7 +969,7 @@ impl YoutubeUi {
                 );
             }
         }
-        if let Some(o) = ov {
+        if let Some(o) = ov.filter(|o| o.channels.is_empty()) {
             ui.label(
                 RichText::new(o.quota.line())
                     .color(theme::TEXT_MUTED)
@@ -930,6 +1011,88 @@ impl YoutubeUi {
                     ui.label(RichText::new(t).color(theme::TEXT_MUTED).small());
                 }
             });
+        }
+    }
+
+    /// The channels, one line each with its quota (shared by the channels on
+    /// one client), "Make default" and "Remove", and "Connect another
+    /// channel…".
+    fn channels_ui(&self, ui: &mut egui::Ui, o: &Overview, busy: bool, actions: &mut Vec<Action>) {
+        ui.label(
+            RichText::new("YouTube channels")
+                .color(theme::TEXT)
+                .strong(),
+        );
+        for c in &o.channels {
+            ui.horizontal(|ui| {
+                let name = c.title.as_deref().unwrap_or(&c.id);
+                let mut text = format!("{name} ({})", c.id);
+                if c.default {
+                    text.push_str(" \u{b7} default");
+                }
+                if c.own_client {
+                    text.push_str(" \u{b7} own client");
+                }
+                ui.label(RichText::new(text).color(theme::TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.confirm_remove.as_deref() == Some(c.id.as_str()) {
+                        if widgets::button(ui, "Cancel").clicked() {
+                            actions.push(Action::ConfirmRemove(None));
+                        }
+                        if widgets::button(ui, "Remove it")
+                            .on_hover_text("Forget its sign-in; its videos stay on YouTube")
+                            .clicked()
+                        {
+                            actions.push(Action::RemoveChannel(c.id.clone()));
+                        }
+                        return;
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Remove"))
+                        .on_hover_text("Forget the channel's sign-in")
+                        .clicked()
+                    {
+                        actions.push(Action::ConfirmRemove(Some(c.id.clone())));
+                    }
+                    if !c.default
+                        && widgets::button(ui, "Make default")
+                            .on_hover_text("Videos whose series names no channel go here")
+                            .clicked()
+                    {
+                        actions.push(Action::MakeDefault(c.id.clone()));
+                    }
+                });
+            });
+            let line = if c.connected {
+                c.quota.line()
+            } else {
+                "not signed in: Connect another channel and pick it".to_string()
+            };
+            ui.label(RichText::new(line).color(theme::TEXT_MUTED).small());
+        }
+        ui.horizontal(|ui| {
+            let signing = self.login.is_some();
+            if ui
+                .add_enabled(
+                    o.client && !signing,
+                    egui::Button::new("Connect another channel\u{2026}"),
+                )
+                .on_hover_text(
+                    "Sign in in the browser and pick the channel; it shares the OAuth \
+                     client and its daily quota",
+                )
+                .clicked()
+            {
+                actions.push(Action::Connect);
+            }
+        });
+        if let Some(url) = &self.login_url {
+            ui.label(
+                RichText::new("Waiting for the browser. If it did not open, visit:")
+                    .color(theme::TEXT_MUTED)
+                    .small(),
+            );
+            ui.add(egui::Label::new(RichText::new(url).small()).wrap());
         }
     }
 
@@ -996,10 +1159,27 @@ impl YoutubeUi {
             };
             ui.label(RichText::new(text).color(theme::TEXT_MUTED));
         }
+        let ov = self.overview.clone();
         egui::ScrollArea::vertical()
             .max_height(460.0)
             .show(ui, |ui| {
                 for row in &self.rows {
+                    // The row's own channel: its sign-in and its client's quota.
+                    let rc = match ov.as_ref().filter(|o| !o.channels.is_empty()) {
+                        Some(o) => match channel_of(o, row.channel.as_deref()) {
+                            Some(c) => RowCtx {
+                                connected: c.connected,
+                                remaining: c.quota.remaining,
+                                inserts_left: c.quota.inserts_left,
+                                ..rc
+                            },
+                            None => RowCtx {
+                                connected: false,
+                                ..rc
+                            },
+                        },
+                        None => rc,
+                    };
                     ui.horizontal(|ui| {
                         self.row_status_ui(ui, row);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1035,6 +1215,17 @@ impl YoutubeUi {
             .map(Held::until_local);
         ui.vertical(|ui| {
             ui.label(RichText::new(&row.label).color(theme::TEXT).strong());
+            if let Some(o) = self.overview.as_ref().filter(|o| o.channels.len() > 1) {
+                let to = match channel_of(o, row.channel.as_deref()) {
+                    Some(c) => c.title.clone().unwrap_or_else(|| c.id.clone()),
+                    None => format!("{} (not connected)", row.channel.as_deref().unwrap_or("?")),
+                };
+                ui.label(
+                    RichText::new(format!("channel: {to}"))
+                        .color(theme::TEXT_MUTED)
+                        .small(),
+                );
+            }
             if let Ok(p) = &row.plan {
                 let when = match &p.publish_local {
                     Some(t) => format!("private, publishes {t}"),
@@ -1269,6 +1460,24 @@ impl YoutubeUi {
                     self.upload_or_wait(d);
                 }
                 Action::Upload(d) => self.upload_or_wait(d),
+                Action::ConfirmRemove(id) => self.confirm_remove = id,
+                Action::MakeDefault(id) => {
+                    if let Some(f) = self.files()
+                        && let Err(e) = channels::set_default(&f.config, &id)
+                    {
+                        tracing::warn!("making {id} the default channel: {e}");
+                    }
+                    self.listed = None;
+                }
+                Action::RemoveChannel(id) => {
+                    self.confirm_remove = None;
+                    if let Some(f) = self.files()
+                        && let Err(e) = channels::remove(&f.config, &id)
+                    {
+                        tracing::warn!("removing the channel {id}: {e}");
+                    }
+                    self.listed = None;
+                }
             }
         }
     }
@@ -1314,6 +1523,12 @@ enum Action {
     StartOver(PathBuf),
     /// "Upload".
     Upload(PathBuf),
+    /// "Remove" on a channel (asks first), or its Cancel.
+    ConfirmRemove(Option<String>),
+    /// "Remove it": forget the channel.
+    RemoveChannel(String),
+    /// "Make default" on a channel.
+    MakeDefault(String),
 }
 
 impl Action {
@@ -1334,6 +1549,9 @@ impl Action {
             Action::Hold(..) => 10,
             Action::StartOver(_) => 11,
             Action::Upload(_) => 12,
+            Action::ConfirmRemove(_) => 13,
+            Action::RemoveChannel(_) => 14,
+            Action::MakeDefault(_) => 15,
         }
     }
 }
@@ -1612,6 +1830,118 @@ mod tests {
         assert!(later.held.is_empty());
         assert_eq!(later.errors.len(), 1);
     }
+    #[test]
+    fn a_held_upload_starts_on_its_own_channel() {
+        use std::io::{BufRead, BufReader, Write};
+        use vodsmith_api::youtube::channels::{self, Channel, Registry};
+
+        let cfg = tempfile::tempdir().unwrap();
+        let config = cfg.path();
+        std::fs::write(
+            Files::in_dir(config).client,
+            r#"{"installed":{"client_id":"shared.apps","client_secret":"s"}}"#,
+        )
+        .unwrap();
+        let reg = Registry {
+            default: Some("main".into()),
+            channels: ["main", "second"]
+                .map(|id| Channel {
+                    id: id.into(),
+                    ..Channel::default()
+                })
+                .to_vec(),
+        };
+        reg.save(config).unwrap();
+        for c in &reg.channels {
+            oauth::save_token(
+                &channels::files_of(config, c).token,
+                &oauth::Token {
+                    refresh_token: format!("rt-{}", c.id),
+                    access_token: format!("at-{}", c.id),
+                    expires_at: now() + 3600,
+                    ..oauth::Token::default()
+                },
+            )
+            .unwrap();
+        }
+        // A rendered project that chose the second channel.
+        let a = config.join("a");
+        let out = a.join("export");
+        std::fs::create_dir_all(a.join(".vodsmith")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a.mp4"), vec![1u8; 1024]).unwrap();
+        std::fs::write(
+            a.join(".vodsmith/last-export.json"),
+            serde_json::json!({"request": {"out": out.join("a.mp4")}, "revision": 1, "at": 0})
+                .to_string(),
+        )
+        .unwrap();
+        let mut p = vodsmith_core::model::Project::new(vodsmith_core::model::ProjectSettings::new(
+            vodsmith_core::time::FrameRate::new(60, 1),
+            1920,
+            1080,
+        ));
+        p.metadata.title = "A video".into();
+        p.metadata.youtube_channel = Some("second".into());
+        vodsmith_core::io::save(&p, &vodsmith_core::io::ProjectPaths::new(&a)).unwrap();
+
+        // Stands in for YouTube: notes the sign-in of the first call, fails it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (seen_tx, seen_rx) = channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut auth = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("authorization:") {
+                        auth = v.trim().to_string();
+                    }
+                }
+                let _ = seen_tx.send(auth);
+                let body = r#"{"error":{"message":"no"}}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 500 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let mut ui = YoutubeUi::default();
+        ui.use_for_test(
+            channels::resolve(config, None).unwrap(),
+            config.join("library"),
+        );
+        ui.endpoints = Endpoints {
+            auth: format!("{base}/auth"),
+            token: format!("{base}/token"),
+            upload: format!("{base}/upload/youtube/v3"),
+            api: format!("{base}/youtube/v3"),
+        };
+        ui.held_for_test()
+            .push(Held::new(a.clone(), "A #1".into(), true, now()));
+        ui.held_for_test()[0].until = now() - 1;
+        let mut out = YoutubeOut::default();
+        ui.poll(&mut out);
+        let t = Instant::now();
+        while ui.running.is_some() {
+            assert!(t.elapsed() < Duration::from_secs(20), "upload did not end");
+            std::thread::sleep(Duration::from_millis(20));
+            ui.poll(&mut out);
+        }
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "bearer at-second",
+            "the project's channel's sign-in, not the default's"
+        );
+    }
+
     /// A running upload that does not end by itself, with its cancel flag.
     fn running(ui: &mut YoutubeUi, dir: &std::path::Path) -> Arc<AtomicBool> {
         let (tx, rx) = channel();
