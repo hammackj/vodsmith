@@ -128,6 +128,34 @@ struct Loaded {
     /// Revisions on disk newer than an entry's snapshot (`id`, revision).
     changed: Option<Vec<(String, u64)>>,
     elsewhere: Vec<ActiveRender>,
+    /// The YouTube channel each entry that uploads when done goes to
+    /// (`id`, channel name), when there are several channels.
+    channels: Vec<(String, String)>,
+}
+
+/// The YouTube channel of each entry of `queue` that uploads when done
+/// (`id`, its name): only when there are several channels to tell apart.
+fn upload_channels(queue: &Queue) -> Vec<(String, String)> {
+    let Some(config) = vodsmith_media::library::config_dir() else {
+        return Vec::new();
+    };
+    let reg = vodsmith_api::youtube::channels::Registry::load(&config);
+    if reg.channels.len() < 2 {
+        return Vec::new();
+    }
+    queue
+        .entries
+        .iter()
+        .filter(|e| e.upload && matches!(e.state, State::Waiting | State::Rendering))
+        .map(|e| {
+            let id = vodsmith_api::youtube::project_channel(&e.project_dir);
+            let name = match id.as_deref().map_or(reg.default_channel(), |i| reg.get(i)) {
+                Some(c) => c.title.clone().unwrap_or_else(|| c.id.clone()),
+                None => format!("{} (not connected)", id.unwrap_or_default()),
+            };
+            (e.id.clone(), name)
+        })
+        .collect()
 }
 
 /// The queue's worker: one thread that reads and changes the queue's files
@@ -181,6 +209,7 @@ impl Io {
                                     .map(|(_, r)| r)
                                     .collect();
                             Some(Loaded {
+                                channels: upload_channels(&queue),
                                 queue,
                                 changed,
                                 elsewhere,
@@ -267,6 +296,9 @@ pub struct QueueUi {
     /// Queue entries another process (`vodsmith queue run`) is rendering,
     /// from its status file; reread with the queue.
     elsewhere: Vec<ActiveRender>,
+    /// The YouTube channel of the entries that upload when done (`id`,
+    /// name), when there are several channels; reread with the queue.
+    upload_channels: Vec<(String, String)>,
     /// What the worker said went wrong, for the next frame's toasts.
     errors: Vec<String>,
     /// The test's own queue folder ([`QueueUi::use_temp_dir_for_test`]).
@@ -349,6 +381,7 @@ impl QueueUi {
             self.changed = changed;
         }
         self.elsewhere = l.elsewhere;
+        self.upload_channels = l.channels;
         if self.fresh_after.is_some_and(|f| seq >= f) {
             self.fresh_after = None;
         }
@@ -1045,11 +1078,16 @@ impl QueueUi {
                                 .iter()
                                 .find(|(id, ..)| *id == e.id)
                                 .map(|(_, text)| text.as_str());
+                            let to = self
+                                .upload_channels
+                                .iter()
+                                .find(|(id, _)| *id == e.id)
+                                .map(|(_, name)| name.as_str());
                             // Each row takes a dragged row (its handle):
                             // the dropped one moves to this place.
                             let (r, dropped) = ui
                                 .dnd_drop_zone::<String, _>(egui::Frame::NONE, |ui| {
-                                    row(ui, e, i, entries.len(), changed, p, self.is_rendering())
+                                    row(ui, e, i, entries.len(), changed, p, to, self.is_rendering())
                                 });
                             if let Some(a) = r.inner {
                                 act = Some((e.id.clone(), a));
@@ -1324,7 +1362,9 @@ fn stage_text(stage: RenderStage) -> &'static str {
     }
 }
 
-/// One entry: what, where, its state and its buttons.
+/// One entry: what, where, its state (with the YouTube channel it goes to,
+/// when there are several) and its buttons.
+#[allow(clippy::too_many_arguments)]
 fn row(
     ui: &mut egui::Ui,
     e: &Entry,
@@ -1332,6 +1372,7 @@ fn row(
     n: usize,
     changed: Option<u64>,
     progress: Option<&str>,
+    channel: Option<&str>,
     busy: bool,
 ) -> Option<Act> {
     let mut act = None;
@@ -1380,6 +1421,13 @@ fn row(
                     .changed()
                 {
                     act = Some(Act::Upload(on));
+                }
+                if let Some(c) = channel.filter(|_| e.upload) {
+                    ui.label(
+                        RichText::new(format!("to the YouTube channel {c}"))
+                            .color(theme::TEXT_MUTED)
+                            .small(),
+                    );
                 }
             }
             if let Some(r) = changed {

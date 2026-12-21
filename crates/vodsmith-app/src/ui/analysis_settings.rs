@@ -374,7 +374,39 @@ pub(super) fn series_rows(
         "gaming, walkthrough (on top of each episode's)",
     );
     ui.end_row();
+    youtube_channel_row(ui, s);
     id_edited
+}
+
+/// The YouTube channel the series uploads to, picked from the channel list;
+/// shown once there are two channels (or the series names one).
+fn youtube_channel_row(ui: &mut Ui, s: &mut Series) {
+    let reg = vodsmith_media::library::config_dir()
+        .map(|c| vodsmith_api::youtube::channels::Registry::load(&c))
+        .unwrap_or_default();
+    if reg.channels.len() < 2 && s.youtube_channel.is_none() {
+        return;
+    }
+    ui.label("YouTube channel");
+    let default_name = reg.default_channel().map_or_else(
+        || "The default channel".to_string(),
+        |c| format!("Default: {}", c.title.as_deref().unwrap_or(&c.id)),
+    );
+    let shown = match &s.youtube_channel {
+        Some(id) => reg
+            .get(id)
+            .map_or_else(|| format!("{id} (not connected)"), |c| c.label()),
+        None => default_name.clone(),
+    };
+    ComboBox::from_id_salt(("series_youtube_channel", s.id.clone()))
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut s.youtube_channel, None, default_name);
+            for c in &reg.channels {
+                ui.selectable_value(&mut s.youtube_channel, Some(c.id.clone()), c.label());
+            }
+        });
+    ui.end_row();
 }
 
 /// A multi-line field for a default description; empty means `None`.

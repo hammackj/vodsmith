@@ -1,13 +1,15 @@
-//! `vodsmith youtube connect|status|quota|upload|disconnect`: uploading
-//! rendered episodes with the YouTube Data API (see `vodsmith_api::youtube`).
+//! `vodsmith youtube connect|channels|status|quota|upload|disconnect`:
+//! uploading rendered episodes with the YouTube Data API (see
+//! `vodsmith_api::youtube`), to one channel or several.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde_json::json;
+use vodsmith_api::youtube::channels::{self, Registry};
 use vodsmith_api::youtube::oauth::{self, Token};
 use vodsmith_api::youtube::quota::{self, Ledger};
 use vodsmith_api::youtube::upload::{self, Privacy, UploadOptions, Uploader};
@@ -16,23 +18,52 @@ use vodsmith_core::time::unix_secs_i64 as now;
 
 use super::{Common, print_json};
 
+#[derive(Args)]
+pub struct YoutubeArgs {
+    /// The channel to use (its id from `vodsmith youtube channels`) instead
+    /// of the project's (its own choice, else its series') or the default
+    /// channel.
+    #[arg(long, global = true, value_name = "ID")]
+    pub channel: Option<String>,
+    #[command(subcommand)]
+    pub cmd: YoutubeCmd,
+}
+
 #[derive(Subcommand)]
 pub enum YoutubeCmd {
-    /// Sign in to the channel in the browser (once). Needs the OAuth client
-    /// from Google Cloud ("Desktop app" credentials) in
-    /// ~/.config/vodsmith/youtube-client.json, or give it with --client.
+    /// Sign in to a channel in the browser (once per channel); signing in
+    /// to another channel adds it to the list, the first one is the
+    /// default. Needs the OAuth client from Google Cloud ("Desktop app"
+    /// credentials) in ~/.config/vodsmith/youtube-client.json, or give it
+    /// with --client. The channels share that client and its daily quota.
     Connect {
-        /// The downloaded `client_secret_*.json`; copied into the config.
+        /// The downloaded `client_secret_*.json`; copied into the config as
+        /// the shared client.
         #[arg(long)]
         client: Option<PathBuf>,
+        /// A client of another Google Cloud project for this channel alone
+        /// (it gets that project's own quota).
+        #[arg(long, value_name = "FILE")]
+        own_client: Option<PathBuf>,
+        /// VODsmith's id for the channel (default: made from its name).
+        /// Signing in again to a channel on the list replaces its sign-in.
+        #[arg(long, value_name = "ID")]
+        name: Option<String>,
         /// Print the sign-in address instead of opening the browser.
         #[arg(long)]
         no_browser: bool,
     },
-    /// Forget the sign-in (removes the stored token).
+    /// Forget a channel's sign-in (--channel, else the default channel);
+    /// its videos stay on YouTube.
     Disconnect,
-    /// The channel signed in to and today's quota; with -p, the project's
-    /// upload too.
+    /// The channels: list them, or change the default, rename or remove
+    /// one.
+    Channels {
+        #[command(subcommand)]
+        action: Option<ChannelsCmd>,
+    },
+    /// The channels signed in to and today's quota; with -p, the project's
+    /// channel and upload too.
     Status,
     /// Today's quota. --limit and --insert-limit set the project's daily
     /// allowances of units and of video inserts when Google raised them;
@@ -141,56 +172,101 @@ pub enum YoutubeCmd {
     },
 }
 
-fn files() -> Result<Files> {
-    Files::default_files().ok_or_else(|| anyhow!("no config folder"))
+#[derive(Subcommand)]
+pub enum ChannelsCmd {
+    /// Make a channel the default (used when a series or project names
+    /// none).
+    Default { id: String },
+    /// Change VODsmith's id of a channel; the series that chose it follow.
+    Rename { id: String, new: String },
+    /// Forget a channel (its sign-in, and its own client if it has one).
+    Remove { id: String },
 }
 
-pub fn run(cmd: YoutubeCmd, common: &Common) -> Result<()> {
-    let files = files()?;
-    match cmd {
-        YoutubeCmd::Connect { client, no_browser } => connect(&files, client, no_browser),
-        YoutubeCmd::Disconnect => {
-            if files.token.is_file() {
-                std::fs::remove_file(&files.token)
-                    .with_context(|| format!("removing {}", files.token.display()))?;
-                println!(
-                    "Disconnected from YouTube (removed {}).",
-                    files.token.display()
-                );
-            } else {
-                println!("Not connected.");
-            }
-            Ok(())
+/// The channels to work with: the user's config (`--channel` or the
+/// project picks one of them).
+#[derive(Clone)]
+struct Target {
+    /// The default channel's files (or the one-channel layout).
+    base: Files,
+    /// `--channel`.
+    channel: Option<String>,
+}
+
+impl Target {
+    /// The files of `--channel`, else of the default channel.
+    fn chosen(&self) -> Result<Files> {
+        self.base
+            .for_channel(self.channel.as_deref())
+            .map_err(|e| anyhow!("{e}"))
+    }
+
+    /// The files of `--channel`, else of the channel the project in `dir`
+    /// uploads to.
+    fn for_project(&self, dir: &Path) -> Result<Files> {
+        match &self.channel {
+            Some(c) => self.base.for_channel(Some(c)),
+            None => self.base.for_project(dir),
         }
-        YoutubeCmd::Status => status(&files, common),
+        .map_err(|e| anyhow!("{e}"))
+    }
+
+    /// The project in `dir` uploads to the channel of `files`.
+    fn on(&self, files: &Files, dir: &Path) -> bool {
+        self.base
+            .for_project(dir)
+            .is_ok_and(|f| f.channel == files.channel)
+    }
+}
+
+pub fn run(args: YoutubeArgs, common: &Common) -> Result<()> {
+    let base = Files::default_files().ok_or_else(|| anyhow!("no config folder"))?;
+    let target = Target {
+        base,
+        channel: args.channel,
+    };
+    match args.cmd {
+        YoutubeCmd::Connect {
+            client,
+            own_client,
+            name,
+            no_browser,
+        } => connect(&target.base, client, own_client, name, no_browser),
+        YoutubeCmd::Disconnect => disconnect(&target),
+        YoutubeCmd::Channels { action } => channels_cmd(&target, common, action),
+        YoutubeCmd::Status => status(&target, common),
         YoutubeCmd::Link {
             video,
             apply,
             all,
             replace,
             unlink,
-        } => link(&files, common, video, apply, all, replace, unlink),
-        YoutubeCmd::Refresh => refresh(&files, common),
-        YoutubeCmd::Playlists => playlists(&files, common),
-        YoutubeCmd::Playlist { dry_run } => playlist(&files, common, dry_run),
+        } => link(&target, common, video, apply, all, replace, unlink),
+        YoutubeCmd::Refresh => refresh(&target, common),
+        YoutubeCmd::Playlists => playlists(&target.chosen()?, common),
+        YoutubeCmd::Playlist { dry_run } => playlist(&target, common, dry_run),
         YoutubeCmd::Update {
             thumbnail,
             no_text,
             no_schedule,
             dry_run,
-        } => update(&files, common, !no_text, !no_schedule, thumbnail, dry_run),
+        } => update(&target, common, !no_text, !no_schedule, thumbnail, dry_run),
         #[cfg(feature = "nox")]
         YoutubeCmd::Prep {
             dry_run,
             no_thumbnail,
             upload,
-        } => prep(&files, common, dry_run, !no_thumbnail, upload),
+        } => prep(&target, common, dry_run, !no_thumbnail, upload),
         YoutubeCmd::Quota {
             limit,
             used,
             insert_limit,
             inserts,
         } => {
+            let files = match &common.project {
+                Some(p) => target.for_project(&super::project::find_dir(Some(p.as_path()))?)?,
+                None => target.chosen()?,
+            };
             let l = quota::update(&files.quota, |l| {
                 if let Some(n) = limit {
                     l.limit = (n != quota::DAILY_LIMIT).then_some(n);
@@ -241,7 +317,7 @@ pub fn run(cmd: YoutubeCmd, common: &Common) -> Result<()> {
                 no_thumbnail,
                 again,
             };
-            upload(&files, common, &opts, dry_run)
+            upload(&target, common, &opts, dry_run)
         }
     }
 }
@@ -256,16 +332,36 @@ fn save_client(files: &Files, src: &std::path::Path) -> Result<()> {
         .with_context(|| format!("writing {}", files.client.display()))
 }
 
-fn connect(files: &Files, client: Option<PathBuf>, no_browser: bool) -> Result<()> {
+fn connect(
+    base: &Files,
+    client: Option<PathBuf>,
+    own_client: Option<PathBuf>,
+    name: Option<String>,
+    no_browser: bool,
+) -> Result<()> {
+    let shared = Files::in_dir(&base.config);
     if let Some(src) = client {
-        save_client(files, &src)?;
-        println!("OAuth client saved to {}", files.client.display());
+        save_client(&shared, &src)?;
+        println!("OAuth client saved to {}", shared.client.display());
     }
-    let client = oauth::load_client(&files.client).map_err(|e| anyhow!("{e}"))?;
+    let own = match &own_client {
+        Some(src) => {
+            let bytes = std::fs::read(src).with_context(|| format!("reading {}", src.display()))?;
+            oauth::load_client(src).map_err(|e| anyhow!("{e}"))?;
+            Some(bytes)
+        }
+        None => None,
+    };
+    let client = match &own_client {
+        Some(src) => oauth::load_client(src),
+        None => oauth::load_client(&shared.client),
+    }
+    .map_err(|e| anyhow!("{e}"))?;
     let ep = Endpoints::default();
     let login = oauth::begin(&ep, &client).map_err(|e| anyhow!("{e}"))?;
     println!(
-        "Sign in to YouTube with the channel's Google account:\n\n  {}\n",
+        "Sign in to YouTube with the channel's Google account (pick the channel \
+         when Google asks):\n\n  {}\n",
         login.url
     );
     if !no_browser && vodsmith_media::dirs::desktop_allowed() {
@@ -274,25 +370,154 @@ fn connect(files: &Files, client: Option<PathBuf>, no_browser: bool) -> Result<(
     }
     println!("Waiting for the browser (5 minutes)...");
     let http = vodsmith_api::youtube::Http::new();
-    let mut token: Token = login
+    let token: Token = login
         .finish(&http, Duration::from_secs(300))
         .map_err(|e| anyhow!("{e}"))?;
-    // A new sign-in may be another channel: look it up again.
-    token.channel_id = None;
-    token.channel_title = None;
-    oauth::save_token(&files.token, &token).map_err(|e| anyhow!("{e}"))?;
-    match vodsmith_api::youtube::fill_channel(files, ep) {
-        Ok(title) => println!("Connected to the channel {:?}.", title.unwrap_or_default()),
-        Err(e) => println!(
-            "Connected (the channel name could not be read: {e}). \
-             `vodsmith youtube status` tries again."
-        ),
+    let added = channels::add(&base.config, token, own.as_deref(), name.as_deref(), ep)
+        .map_err(|e| anyhow!("{e}"))?;
+    let c = &added.channel;
+    let how = if added.reconnected {
+        "Signed in again to"
+    } else {
+        "Connected to"
+    };
+    println!(
+        "{how} the channel {} as {:?}.",
+        c.title.as_deref().unwrap_or("?"),
+        c.id
+    );
+    if let Some(e) = &added.lookup_error {
+        println!(
+            "  The channel name could not be read ({e}); `vodsmith youtube status` tries again."
+        );
     }
+    let reg = Registry::load(&base.config);
+    if reg.is_default(&c.id) {
+        println!("  It is the default channel.");
+    } else {
+        println!(
+            "  Series upload to it with `vodsmith series edit ID --youtube-channel {}`; \
+             `vodsmith youtube channels default {}` makes it the default.",
+            c.id, c.id
+        );
+    }
+    let files = base.for_channel(Some(&c.id)).map_err(|e| anyhow!("{e}"))?;
     println!("{}", Ledger::load(&files.quota).status(now()).line());
     Ok(())
 }
 
-fn status(files: &Files, common: &Common) -> Result<()> {
+fn disconnect(target: &Target) -> Result<()> {
+    let config = target.base.config.clone();
+    if Registry::read(&config)
+        .map_err(|e| anyhow!("{e}"))?
+        .is_none()
+    {
+        // The one-channel layout.
+        let token = Files::in_dir(&config).token;
+        if token.is_file() {
+            std::fs::remove_file(&token)
+                .with_context(|| format!("removing {}", token.display()))?;
+            println!("Disconnected from YouTube (removed {}).", token.display());
+        } else {
+            println!("Not connected.");
+        }
+        return Ok(());
+    }
+    let files = target.chosen()?;
+    let Some(id) = files.channel else {
+        println!("Not connected.");
+        return Ok(());
+    };
+    channels::remove(&config, &id).map_err(|e| anyhow!("{e}"))?;
+    println!("Disconnected the channel {id:?}; its videos stay on YouTube.");
+    if let Some(d) = Registry::load(&config).default_channel() {
+        println!("  The default channel is {}.", d.label());
+    }
+    Ok(())
+}
+
+fn channels_cmd(target: &Target, common: &Common, action: Option<ChannelsCmd>) -> Result<()> {
+    let config = &target.base.config;
+    let err = |e: vodsmith_api::youtube::YtError| anyhow!("{e}");
+    match action {
+        Some(ChannelsCmd::Default { id }) => {
+            channels::set_default(config, &id).map_err(err)?;
+            println!("{id:?} is the default channel.");
+            return Ok(());
+        }
+        Some(ChannelsCmd::Rename { id, new }) => {
+            channels::rename(config, &id, &new).map_err(err)?;
+            let moved = rename_in_series(&id, &new)?;
+            println!("Renamed {id:?} to {new:?}.");
+            if !moved.is_empty() {
+                println!("  Series moved along: {}", moved.join(", "));
+            }
+            return Ok(());
+        }
+        Some(ChannelsCmd::Remove { id }) => {
+            channels::remove(config, &id).map_err(err)?;
+            println!("Removed the channel {id:?}; its videos stay on YouTube.");
+            return Ok(());
+        }
+        None => {}
+    }
+    let ov = vodsmith_api::youtube::overview(&target.base);
+    if common.json {
+        return print_json(&ov.channels);
+    }
+    if ov.channels.is_empty() {
+        println!(
+            "{}",
+            if ov.connected {
+                "One channel, from before the channel list (it moves into the list on the next \
+                 run)."
+            } else {
+                "No channels: `vodsmith youtube connect` signs in to one."
+            }
+        );
+        return Ok(());
+    }
+    for c in &ov.channels {
+        println!(
+            "{} {:<16} {:<28} {:<12} {}",
+            if c.default { "*" } else { " " },
+            c.id,
+            c.title.as_deref().unwrap_or("(name not read yet)"),
+            if c.own_client { "own client" } else { "shared" },
+            if c.connected {
+                c.quota.line()
+            } else {
+                "not signed in: `vodsmith youtube connect`".to_string()
+            }
+        );
+    }
+    println!(
+        "* the default channel; series choose one with `vodsmith series edit ID --youtube-channel CH`"
+    );
+    Ok(())
+}
+
+/// Points the series that chose channel `old` at `new`; their names.
+fn rename_in_series(old: &str, new: &str) -> Result<Vec<String>> {
+    let mut list = vodsmith_media::series::SeriesList::load_default()?;
+    let ids: Vec<String> = list
+        .series
+        .iter()
+        .filter(|s| s.youtube_channel.as_deref() == Some(old))
+        .map(|s| s.id.clone())
+        .collect();
+    for id in &ids {
+        list.edit(id, |s| s.youtube_channel = Some(new.to_string()))?;
+    }
+    Ok(ids)
+}
+
+fn status(target: &Target, common: &Common) -> Result<()> {
+    let files = &match &common.project {
+        Some(p) => target.for_project(&super::project::find_dir(Some(p.as_path()))?)?,
+        None => target.chosen()?,
+    };
+    let channels = vodsmith_api::youtube::overview(&target.base).channels;
     // A sign-in whose channel lookup failed: try it again.
     let mut retry_error = None;
     if oauth::load_token(&files.token).is_some_and(|t| t.channel_title.is_none())
@@ -314,15 +539,21 @@ fn status(files: &Files, common: &Common) -> Result<()> {
             "client": files.client.is_file(),
             "connected": token.is_some(),
             "channel": token.as_ref().and_then(|t| t.channel_title.clone()),
+            "channel_id": files.channel,
             "channel_error": retry_error,
+            "channels": channels,
             "quota": quota,
             "project": project.as_ref().map(|(s, _)| s),
         }));
     }
     match &token {
         Some(t) => println!(
-            "Connected to {}",
-            t.channel_title.as_deref().unwrap_or("YouTube")
+            "Connected to {}{}",
+            t.channel_title.as_deref().unwrap_or("YouTube"),
+            files
+                .channel
+                .as_ref()
+                .map_or_else(String::new, |id| format!(" ({id})"))
         ),
         None if files.client.is_file() => {
             println!("Not connected: run `vodsmith youtube connect`")
@@ -336,6 +567,17 @@ fn status(files: &Files, common: &Common) -> Result<()> {
         println!("The channel name could not be read: {e}");
     }
     println!("{}", quota.line());
+    if channels.len() > 1 {
+        let others: Vec<String> = channels
+            .iter()
+            .filter(|c| Some(&c.id) != files.channel.as_ref())
+            .map(|c| c.title.clone().unwrap_or_else(|| c.id.clone()))
+            .collect();
+        println!(
+            "Other channels: {} (`vodsmith youtube channels`)",
+            others.join(", ")
+        );
+    }
     if let Some((s, dir)) = project {
         match (&s.video_id, &s.session) {
             (Some(id), _) => {
@@ -373,21 +615,23 @@ fn status(files: &Files, common: &Common) -> Result<()> {
     Ok(())
 }
 
-fn upload(files: &Files, common: &Common, opts: &UploadOptions, dry_run: bool) -> Result<()> {
+fn upload(target: &Target, common: &Common, opts: &UploadOptions, dry_run: bool) -> Result<()> {
     let dir = super::project::find_dir(common.project.as_deref())?;
+    let files = &target.for_project(&dir)?;
     let project = vodsmith_core::io::load(&vodsmith_core::io::ProjectPaths::new(&dir))
         .with_context(|| format!("loading {}", dir.display()))?;
     let plan = upload::plan(&dir, &project, opts).map_err(|e| anyhow!("{e}"))?;
     let quota = Ledger::load(&files.quota).status(now());
     if dry_run {
         if common.json {
-            return print_json(&json!({"plan": plan, "quota": quota}));
+            return print_json(&json!({"plan": plan, "quota": quota, "channel": files.channel}));
         }
         println!(
             "Would upload {} ({:.1} GB)",
             plan.video.display(),
             plan.size as f64 / 1e9
         );
+        println!("  channel:   {}", channel_label(files));
         println!("  title:     {}", plan.title);
         println!(
             "  privacy:   {}",
@@ -469,6 +713,17 @@ pub(super) fn after_upload(dir: &std::path::Path, done: &upload::Uploaded) {
     nox_refresh(dir);
 }
 
+/// `Main Channel (main)`: the channel of `files` for the messages.
+fn channel_label(files: &Files) -> String {
+    let reg = Registry::load(&files.config);
+    match files.channel.as_deref().and_then(|id| reg.get(id)) {
+        Some(c) => c.label(),
+        None => oauth::load_token(&files.token)
+            .and_then(|t| t.channel_title)
+            .unwrap_or_else(|| "the signed-in channel".into()),
+    }
+}
+
 fn uploader(files: &Files) -> Result<Uploader> {
     Uploader::new(files, Endpoints::default()).map_err(|e| anyhow!("{e}"))
 }
@@ -482,7 +737,7 @@ fn nox_comment(dir: &std::path::Path, text: &str) {
 
 #[allow(clippy::too_many_arguments)]
 fn link(
-    files: &Files,
+    target: &Target,
     common: &Common,
     video: Option<String>,
     apply: bool,
@@ -492,6 +747,7 @@ fn link(
 ) -> Result<()> {
     if let Some(p) = &common.project {
         let dir = super::project::find_dir(Some(p.as_path()))?;
+        let files = &target.for_project(&dir)?;
         if unlink {
             channel::unlink(&dir).map_err(|e| anyhow!("{e}"))?;
             println!("{}: no longer linked", dir.display());
@@ -525,8 +781,13 @@ fn link(
     if video.is_some() || unlink {
         return Err(anyhow!("--video and --unlink need the project (-p)"));
     }
+    let files = &target.chosen()?;
     let videos = uploader(files)?.uploads().map_err(|e| anyhow!("{e}"))?;
-    let cands = channel::candidates(None);
+    // Only the projects that upload to this channel.
+    let cands: Vec<_> = channel::candidates(None)
+        .into_iter()
+        .filter(|c| target.on(files, &c.dir))
+        .collect();
     let proposals = channel::propose(&cands, &videos);
     let linked = cands.iter().filter(|c| c.video_id.is_some()).count();
     let chosen: Vec<&channel::Proposal> = proposals.iter().filter(|p| all || !p.unsure).collect();
@@ -548,8 +809,9 @@ fn link(
         }));
     }
     println!(
-        "{} videos on the channel; {linked} projects linked already.",
-        videos.len()
+        "{} videos on {}; {linked} of its projects linked already.",
+        videos.len(),
+        channel_label(files)
     );
     if proposals.is_empty() {
         println!("No new matches.");
@@ -583,7 +845,7 @@ fn link(
     Ok(())
 }
 
-fn refresh(files: &Files, common: &Common) -> Result<()> {
+fn refresh(target: &Target, common: &Common) -> Result<()> {
     let dirs: Vec<std::path::PathBuf> = match &common.project {
         Some(p) => vec![super::project::find_dir(Some(p.as_path()))?],
         None => channel::candidates(None)
@@ -592,14 +854,47 @@ fn refresh(files: &Files, common: &Common) -> Result<()> {
             .map(|c| c.dir)
             .collect(),
     };
-    let r = uploader(files)?
-        .refresh(&dirs)
-        .map_err(|e| anyhow!("{e}"))?;
-    if common.json {
-        return print_json(&r);
+    // Each channel reads its own videos with its own sign-in.
+    let mut groups: Vec<(Files, Vec<PathBuf>)> = Vec::new();
+    for dir in dirs {
+        let files = match target.for_project(&dir) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("{}: {e}", dir.display());
+                continue;
+            }
+        };
+        if target.channel.is_some() && common.project.is_none() && !target.on(&files, &dir) {
+            continue;
+        }
+        match groups.iter_mut().find(|(f, _)| *f == files) {
+            Some((_, d)) => d.push(dir),
+            None => groups.push((files, vec![dir])),
+        }
     }
-    println!("Read {} linked videos.", r.read);
-    for (dir, id) in &r.missing {
+    let mut read = 0;
+    let mut missing = Vec::new();
+    let mut results = Vec::new();
+    for (files, dirs) in &groups {
+        let r = uploader(files)?
+            .refresh(dirs)
+            .map_err(|e| anyhow!("{}: {e}", channel_label(files)))?;
+        read += r.read;
+        missing.extend(r.missing.iter().cloned());
+        results.push(json!({"channel": files.channel, "result": r}));
+    }
+    if common.json {
+        return print_json(&results);
+    }
+    println!(
+        "Read {read} linked videos{}.",
+        if groups.len() > 1 {
+            format!(" on {} channels", groups.len())
+        } else {
+            String::new()
+        }
+    );
+    for (dir, id) in &missing {
         println!(
             "  {}: https://youtu.be/{id} is gone from the channel (`link -p DIR --unlink` forgets it)",
             dir.display()
@@ -622,7 +917,7 @@ fn playlists(files: &Files, common: &Common) -> Result<()> {
     Ok(())
 }
 
-fn playlist(files: &Files, common: &Common, dry_run: bool) -> Result<()> {
+fn playlist(target: &Target, common: &Common, dry_run: bool) -> Result<()> {
     let load = |dir: &std::path::Path| {
         vodsmith_core::io::load(&vodsmith_core::io::ProjectPaths::new(dir))
             .with_context(|| format!("loading {}", dir.display()))
@@ -682,10 +977,12 @@ fn playlist(files: &Files, common: &Common, dry_run: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let u = uploader(files)?;
     let mut out = Vec::new();
     for (dir, project) in &todo {
-        let r = u.ensure_playlist(dir, project).map_err(|e| anyhow!("{e}"));
+        let r = target
+            .for_project(dir)
+            .and_then(|f| uploader(&f))
+            .and_then(|u| u.ensure_playlist(dir, project).map_err(|e| anyhow!("{e}")));
         if !common.json {
             match &r {
                 Ok(channel::PlaylistAdd::Added(l)) => println!("{}: added to {l}", dir.display()),
@@ -707,7 +1004,10 @@ fn playlist(files: &Files, common: &Common, dry_run: bool) -> Result<()> {
     if todo.is_empty() {
         println!("Nothing to add.");
     }
-    println!("{}", Ledger::load(&files.quota).status(now()).line());
+    println!(
+        "{}",
+        Ledger::load(&target.chosen()?.quota).status(now()).line()
+    );
     Ok(())
 }
 
@@ -795,7 +1095,7 @@ fn update_cost(c: &channel::Changes, text: bool, schedule: bool, thumbnail: bool
 }
 
 fn update(
-    files: &Files,
+    target: &Target,
     common: &Common,
     text: bool,
     schedule: bool,
@@ -803,6 +1103,7 @@ fn update(
     dry_run: bool,
 ) -> Result<()> {
     let dir = super::project::find_dir(common.project.as_deref())?;
+    let files = &target.for_project(&dir)?;
     let project = vodsmith_core::io::load(&vodsmith_core::io::ProjectPaths::new(&dir))
         .map_err(|e| anyhow!("{e:#}"))?;
     if dry_run {
@@ -852,7 +1153,7 @@ fn nox_refresh(dir: &std::path::Path) {
 /// the project onto its video (or uploaded, with `upload`).
 #[cfg(feature = "nox")]
 fn prep(
-    files: &Files,
+    target: &Target,
     common: &Common,
     dry_run: bool,
     thumbnail: bool,
@@ -860,6 +1161,7 @@ fn prep(
 ) -> Result<()> {
     use vodsmith_api::nox::worker::from_card;
     let dir = super::project::find_dir(common.project.as_deref())?;
+    let files = &target.for_project(&dir)?;
     let paths = vodsmith_core::io::ProjectPaths::new(&dir);
     let project = vodsmith_core::io::load(&paths).map_err(|e| anyhow!("{e:#}"))?;
     let client = super::nox::connect()?;
@@ -957,7 +1259,7 @@ fn prep(
             project: Some(dir.clone()),
             json: common.json,
         };
-        upload(files, &one, &UploadOptions::default(), dry_run)?;
+        upload(target, &one, &UploadOptions::default(), dry_run)?;
         if !dry_run {
             nox_refresh(&dir);
         }

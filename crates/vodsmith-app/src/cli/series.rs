@@ -109,6 +109,22 @@ pub struct SeriesFields {
     /// The playlist for its shorts, like --playlist.
     #[arg(long, value_parser = playlist_arg)]
     pub shorts_playlist: Option<String>,
+    /// The YouTube channel its videos upload to: its id from `vodsmith
+    /// youtube channels`; empty uses the default channel.
+    #[arg(long, value_parser = channel_arg, value_name = "ID")]
+    pub youtube_channel: Option<String>,
+}
+
+/// A channel id; "" (the default channel) stays "".
+pub(super) fn channel_arg(s: &str) -> std::result::Result<String, String> {
+    let s = s.trim();
+    if s.is_empty() || vodsmith_api::youtube::channels::valid_id(s) {
+        Ok(s.to_string())
+    } else {
+        Err(format!(
+            "{s:?} is not a channel id (`vodsmith youtube channels` lists them)"
+        ))
+    }
 }
 
 /// A playlist id or link; "" (clear) stays "".
@@ -142,6 +158,7 @@ impl SeriesFields {
         opt(self.log_character, &mut s.log_character);
         opt(self.playlist, &mut s.playlist);
         opt(self.shorts_playlist, &mut s.shorts_playlist);
+        opt(self.youtube_channel, &mut s.youtube_channel);
         if let Some(n) = self.last_episode {
             s.last_episode = n;
         }

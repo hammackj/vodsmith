@@ -270,6 +270,7 @@ impl EditCommand {
             | E::SetReleaseDate { .. }
             | E::SetSeriesLogo { .. }
             | E::SetGuideUrl { .. }
+            | E::SetYoutubeChannel { .. }
             | E::SetSummary { .. }
             | E::SetTitleOptions { .. }
             | E::SetEpisode { .. }
@@ -642,6 +643,9 @@ impl EditCommand {
             EditCommand::SetReleaseDate { date } => metadata::set_release_date(p, date)?,
             EditCommand::SetSeriesLogo { number } => metadata::set_series_logo(p, number)?,
             EditCommand::SetGuideUrl { url } => metadata::set_guide_url(p, url)?,
+            EditCommand::SetYoutubeChannel { channel } => {
+                metadata::set_youtube_channel(p, channel)?
+            }
             EditCommand::SetSummary { text } => metadata::set_summary(p, text)?,
             EditCommand::SetTitleOptions { options } => metadata::set_title_options(p, options)?,
             EditCommand::SetEpisode {
