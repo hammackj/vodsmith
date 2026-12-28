@@ -4,16 +4,36 @@
 here="$(dirname "$(readlink -f "$0")")"
 
 # GStreamer rescans its plugins (about 2 s) whenever their path changes, and
-# the image is mounted somewhere new on every start. A link with a name
-# fixed for this image gives them a path that stays the same between starts.
+# the image is mounted somewhere new on every start. Links with names fixed
+# for this image give them a path that stays the same between starts. Every
+# running copy has a link of its own (-1, -2, ...): plugins are loaded through
+# it whenever they are first needed, so it must lead to that copy's mount for
+# as long as it runs. A link is free again once the mount it leads to is gone.
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/vodsmith"
-mkdir -p "$cache"
+mkdir -p "$cache" 2>/dev/null
 root="$here"
+registry="$cache/appimage-registry.bin"
 if [ -n "$APPIMAGE" ] && key="$(stat -c %s-%Y "$APPIMAGE" 2>/dev/null)"; then
-  link="$cache/appimage-$key"
-  ln -sfn "$here" "$link" && root="$link"
-  # Links and registries left by older images.
-  find "$cache" -maxdepth 1 -name 'appimage-*' ! -name "appimage-$key*" -mtime +7 -delete 2>/dev/null
+  # One start at a time picks a link. (Tried in a subshell first: a failed
+  # redirection of `exec` would end this script.)
+  if (: > "$cache/appimage.lock") 2>/dev/null; then
+    exec 9>"$cache/appimage.lock"
+    flock -w 5 9 2>/dev/null
+  fi
+  n=1
+  while [ "$n" -le 32 ]; do
+    link="$cache/appimage-$key-$n"
+    if [ ! -e "$link/usr" ]; then
+      ln -sfn "$here" "$link" 2>/dev/null && root="$link" && registry="$link.bin"
+      break
+    fi
+    n=$((n + 1))
+  done
+  # Links and registries left by older images, but not the link of one that
+  # is still running.
+  find "$cache" -maxdepth 1 -name 'appimage-*' ! -name "appimage-$key*" -mtime +7 \
+    \( -xtype l -o -type f \) -delete 2>/dev/null
+  exec 9>&-
 fi
 
 export PATH="$root/usr/bin:$PATH"
@@ -22,7 +42,7 @@ export GST_PLUGIN_SCANNER_1_0="$root/usr/libexec/gstreamer-1.0/gst-plugin-scanne
 # The host's own plugins are built for its GStreamer, not this one.
 unset GST_PLUGIN_PATH_1_0 GST_PLUGIN_PATH GST_PLUGIN_SYSTEM_PATH
 # A registry of its own: the host's lists the host's plugins.
-export GST_REGISTRY_1_0="$cache/appimage-${key:-registry}.bin"
+export GST_REGISTRY_1_0="$registry"
 export FREI0R_PATH="$root/usr/lib/frei0r-1"
 export VODSMITH_APPDIR="$here"
 # The bundled libva looks for drivers where Ubuntu keeps them; add the
