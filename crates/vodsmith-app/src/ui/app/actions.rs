@@ -236,6 +236,10 @@ impl VodsmithApp {
     /// The engine reported the playhead at `p`: follow it (unless the user
     /// is scrubbing), and end a range play once `p` reaches its end.
     pub(super) fn on_position(&mut self, p: Ns) {
+        #[cfg(test)]
+        {
+            self.reported_position = Some(p);
+        }
         if !self.timeline.is_scrubbing() {
             self.timeline.playhead = p;
         }

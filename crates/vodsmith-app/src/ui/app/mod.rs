@@ -281,6 +281,9 @@ pub struct VodsmithApp {
     /// they closed with jobs unfinished: released before `rt` goes.
     handed_off: Vec<std::path::PathBuf>,
     poll_until: Instant,
+    /// The position the engine reported last (UI tests wait for a seek).
+    #[cfg(test)]
+    reported_position: Option<Ns>,
     dev: DevHooks,
     /// Where the engine plays audio (`Fake` in the UI tests).
     audio: AudioOutput,
@@ -404,6 +407,8 @@ impl VodsmithApp {
             rt,
             handed_off: Vec::new(),
             poll_until: Instant::now(),
+            #[cfg(test)]
+            reported_position: None,
             dev: DevHooks::from_env(),
             audio,
             live,
