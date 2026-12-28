@@ -7,6 +7,7 @@ use egui::{Event, Key, PointerButton, Pos2, Rect, vec2};
 use vodsmith_core::censor::CensorParams;
 use vodsmith_core::effect::{EffectKind, EffectParams};
 use vodsmith_core::model::{Effect, EffectOwner};
+use vodsmith_core::time::Ns;
 
 use super::Editor;
 use super::timeline_transitions::{click, secs};
@@ -42,6 +43,21 @@ fn drag(ed: &mut Editor, from: Pos2, by: egui::Vec2) {
     ed.frames(3);
 }
 
+/// Moves the playhead and waits for the engine to report it there. A report
+/// from before the seek (the preview had only just loaded) would otherwise
+/// put the playhead back to 0 in the middle of a test.
+fn seek(ed: &mut Editor, to: Ns) {
+    // The engine drops a seek it gets before it has the recording, so ask
+    // again; but rarely, as a new seek replaces the one under way.
+    for _ in 0..4 {
+        ed.app_mut().set_playhead(to);
+        if ed.try_settle(|a| a.engine_is_at(to)).is_ok() {
+            return;
+        }
+    }
+    panic!("the engine never got to {to:?}");
+}
+
 fn steps(ed: &Editor) -> usize {
     ed.undo_log().len()
 }
@@ -66,7 +82,7 @@ fn params(e: &Effect) -> CensorParams {
 /// (20%, 20%) to (40%, 40%) of the frame. The new censor is selected.
 fn with_censor() -> Option<Editor> {
     let mut ed = editor()?;
-    ed.app_mut().set_playhead(secs(1.0));
+    seek(&mut ed, secs(1.0));
     ed.click("Draw censor");
     ed.frames(2);
     let frame = ed.app().censor_state().frame_rect.expect("drawing surface");
@@ -183,7 +199,7 @@ fn keys_animate_the_box_between_two_playhead_positions() {
     let Some(mut ed) = with_censor() else { return };
     // A key at 1 s (a nudge), then another at 4 s further right.
     drag_handle(&mut ed, Handle::Body, vec2(40.0, 0.0));
-    ed.app_mut().set_playhead(secs(4.0));
+    seek(&mut ed, secs(4.0));
     ed.frames(3);
     drag_handle(&mut ed, Handle::Body, vec2(160.0, 0.0));
     let e = &censors(&ed)[0];
@@ -203,7 +219,8 @@ fn keys_animate_the_box_between_two_playhead_positions() {
 #[test]
 fn a_drag_outside_the_range_is_refused_with_a_hint() {
     let Some(mut ed) = with_censor() else { return };
-    ed.app_mut().set_playhead(secs(8.0));
+    // Before the box's range (1 to 6 s); the recording ends at 6 s.
+    seek(&mut ed, secs(0.5));
     ed.frames(3);
     // No box at the playhead: nothing to drag, nothing recorded.
     assert!(ed.app().censor_state().box_rect.is_none());
@@ -214,7 +231,7 @@ fn a_drag_outside_the_range_is_refused_with_a_hint() {
 fn the_key_strip_jumps_selects_moves_and_deletes_keys() {
     let Some(mut ed) = with_censor() else { return };
     drag_handle(&mut ed, Handle::Body, vec2(40.0, 0.0));
-    ed.app_mut().set_playhead(secs(4.0));
+    seek(&mut ed, secs(4.0));
     ed.frames(3);
     drag_handle(&mut ed, Handle::Body, vec2(-30.0, 20.0));
     assert_eq!(key_count(&censors(&ed)[0]), 2);

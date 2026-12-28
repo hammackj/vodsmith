@@ -264,7 +264,13 @@ impl VodsmithApp {
         self.toasts.iter().map(|t| t.text.clone()).collect()
     }
 
+    /// Whether the engine's last report was `at`: a seek there has landed.
+    pub(in crate::ui) fn engine_is_at(&self, at: Ns) -> bool {
+        self.reported_position == Some(at) && self.timeline.playhead == at
+    }
+
     pub(in crate::ui) fn set_playhead(&mut self, to: Ns) {
+        self.reported_position = None;
         self.timeline.playhead = to;
         self.send(vec![Cmd::Seek {
             to,
