@@ -23,6 +23,8 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all --check
+      # The AppImage's launcher, with /bin/sh as it is on Ubuntu (dash).
+      - run: packaging/appimage/test-apprun.sh
 
   check:
     name: clippy and tests
