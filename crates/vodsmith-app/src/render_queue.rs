@@ -819,6 +819,220 @@ pub fn end_step(q: &mut Queue, id: &str, state: State) -> Result<Ended> {
     })
 }
 
+/// The API's view of the queue: the MCP tools `list_render_queue`
+/// and `add_to_render_queue`, which queue the open project with the given
+/// options into the export folder, like `vodsmith queue add`.
+pub fn api_hook() -> vodsmith_api::render_queue::RenderQueueHook {
+    use std::sync::Arc;
+    use vodsmith_api::render_queue::{AddToQueueParams, QueueView};
+    let list = |view: QueueView| -> Result<serde_json::Value, String> {
+        let q = Queue::load_default().map_err(|e| format!("{e:#}"))?;
+        match view {
+            QueueView::Entries => serde_json::to_value(&q.entries).map_err(|e| e.to_string()),
+            QueueView::Status => Ok(serde_json::Value::Array(status_entries(&q.entries))),
+        }
+    };
+    let add = |project: &Project,
+               dir: &Path,
+               p: &AddToQueueParams|
+     -> Result<serde_json::Value, String> {
+        let paths = ProjectPaths::new(dir);
+        let preset = match p.preset.as_deref() {
+            None => crate::export::default_preset(),
+            Some(name) => crate::export::all_from_config()
+                .into_iter()
+                .find(|x| x.name == name)
+                .ok_or_else(|| format!("unknown preset `{name}`"))?,
+        };
+        let range = crate::cli::parse_range(project, p.from.as_deref(), p.to.as_deref())
+            .map_err(|e| format!("{e:#}"))?;
+        if let Some(l) = p.lufs
+            && !(-70.0..=0.0).contains(&l)
+        {
+            return Err("lufs must be between -70 and 0".into());
+        }
+        let req = ExportRequest {
+            preset,
+            out: crate::export::default_output(&paths, &project.metadata),
+            range,
+            // -14 unless turned off (2026-10-28).
+            loudness: (p.normalize != Some(false)).then(|| Loudness {
+                target_lufs: p.lufs.unwrap_or(DEFAULT_LUFS),
+            }),
+            policy: EncoderPolicy::Auto,
+            captions: p.srt,
+        };
+        let series_name = project.metadata.series.as_deref().and_then(|id| {
+            let list = vodsmith_media::series::SeriesList::load_default().ok()?;
+            list.get(id).map(|s| s.name.clone())
+        });
+        let label = label_of(project, dir, series_name.as_deref());
+        let mut q = Queue::load_default().map_err(|e| format!("{e:#}"))?;
+        let id = q
+            .add(
+                project,
+                dir,
+                label,
+                QueuedRequest::from_request(&req, p.thumbnails),
+            )
+            .map_err(|e| format!("{e:#}"))?;
+        if p.upload {
+            q.set_upload(&id, true).map_err(|e| format!("{e:#}"))?;
+        }
+        let entry = q.get(&id).cloned();
+        serde_json::to_value(entry).map_err(|e| e.to_string())
+    };
+    let presets = || -> serde_json::Value {
+        let all = crate::export::all_from_config();
+        let default = crate::export::default_preset().name;
+        serde_json::json!({ "presets": all, "default": default })
+    };
+    vodsmith_api::render_queue::RenderQueueHook {
+        list: Arc::new(list),
+        add: Arc::new(add),
+        presets: Arc::new(presets),
+    }
+}
+
+/// The entries as the agent's `render_status` shows them: what, its state,
+/// its preset and loudness, and how much of the output is written.
+pub fn status_entries(entries: &[Entry]) -> Vec<serde_json::Value> {
+    #[derive(Serialize)]
+    struct StatusEntry<'a> {
+        id: &'a str,
+        label: &'a str,
+        #[serde(flatten)]
+        state: &'a State,
+        preset: &'a str,
+        lufs: Option<f64>,
+        out: &'a Path,
+        out_bytes: Option<u64>,
+    }
+    entries
+        .iter()
+        .filter_map(|e| {
+            serde_json::to_value(StatusEntry {
+                id: &e.id,
+                label: &e.label,
+                state: &e.state,
+                preset: &e.request.preset.name,
+                lufs: e.request.lufs,
+                out: &e.request.out,
+                out_bytes: std::fs::metadata(&e.request.out).ok().map(|m| m.len()),
+            })
+            .ok()
+        })
+        .collect()
+}
+
+/// What a project's last finished export was, in
+/// `.vodsmith/last-export.json`: its settings, so the library can queue it
+/// again the same way, and the revision it rendered, so "unrendered" means
+/// changed since. An export of a range goes in `last-range-export.json`
+/// instead, so it leaves the episode unrendered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LastExport {
+    pub request: QueuedRequest,
+    pub revision: u64,
+    /// Unix seconds.
+    pub at: u64,
+}
+
+fn last_export_path(project_dir: &Path) -> PathBuf {
+    ProjectPaths::new(project_dir)
+        .state_dir()
+        .join(vodsmith_media::gallery::LAST_EXPORT_FILE)
+}
+
+pub fn last_export(project_dir: &Path) -> Option<LastExport> {
+    serde_json::from_slice(&std::fs::read(last_export_path(project_dir)).ok()?).ok()
+}
+
+/// The series' last export settings: `<queue dir>/series.json`.
+fn series_defaults_path() -> Option<PathBuf> {
+    default_dir().map(|d| d.join("series.json"))
+}
+
+fn series_defaults() -> std::collections::BTreeMap<String, QueuedRequest> {
+    series_defaults_path()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// After an export finished: remembers its settings for the project and
+/// its series. An export of a range is recorded apart from the whole
+/// video's, and the series keeps its settings without the range. Failing
+/// to write is only logged.
+pub fn record_export(project: &Project, project_dir: &Path, request: QueuedRequest) {
+    let path = match request.range {
+        Some(_) => ProjectPaths::new(project_dir)
+            .state_dir()
+            .join(vodsmith_media::gallery::LAST_RANGE_EXPORT_FILE),
+        None => last_export_path(project_dir),
+    };
+    let last = LastExport {
+        request: request.clone(),
+        revision: project.revision,
+        at: now(),
+    };
+    let write = || -> Result<()> {
+        write_atomic(&path, &serde_json::to_vec_pretty(&last)?)?;
+        if let (Some(series), Some(path)) = (&project.metadata.series, series_defaults_path()) {
+            let mut all = series_defaults();
+            all.insert(
+                series.clone(),
+                QueuedRequest {
+                    range: None,
+                    ..request
+                },
+            );
+            write_atomic(&path, &serde_json::to_vec_pretty(&all)?)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = write() {
+        tracing::warn!("cannot remember the export settings: {e:#}");
+    }
+}
+
+/// Whether `project` was exported since its last change that reaches the
+/// video (a new title or release date does not need a new render).
+pub fn is_rendered(project: &Project, project_dir: &Path) -> bool {
+    vodsmith_media::gallery::rendered_state(project_dir, project.revision)
+        == vodsmith_media::gallery::Rendered::Current
+}
+
+/// How to queue an episode from the library: its last export's settings,
+/// else its series', else the first preset; the output follows the export
+/// folder, and the whole video renders (settings saved before range exports
+/// were kept apart may hold a range).
+pub fn request_for_episode(project: &Project, project_dir: &Path) -> QueuedRequest {
+    let paths = ProjectPaths::new(project_dir);
+    let out = crate::export::default_output(&paths, &project.metadata);
+    let remembered = last_export(project_dir).map(|l| l.request).or_else(|| {
+        let series = project.metadata.series.as_ref()?;
+        series_defaults().remove(series)
+    });
+    match remembered {
+        Some(r) => QueuedRequest {
+            out,
+            range: None,
+            ..r
+        },
+        None => QueuedRequest {
+            preset: crate::export::default_preset(),
+            out,
+            range: None,
+            lufs: Some(DEFAULT_LUFS),
+            lufs_chosen: false,
+            captions: false,
+            thumbnails: false,
+            encoder: auto(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,219 +1595,5 @@ mod tests {
         );
         // Saved: a reload has the same order.
         assert_eq!(order(&Queue::load(t.path()).unwrap()), order(&q));
-    }
-}
-
-/// The API's view of the queue: the MCP tools `list_render_queue`
-/// and `add_to_render_queue`, which queue the open project with the given
-/// options into the export folder, like `vodsmith queue add`.
-pub fn api_hook() -> vodsmith_api::render_queue::RenderQueueHook {
-    use std::sync::Arc;
-    use vodsmith_api::render_queue::{AddToQueueParams, QueueView};
-    let list = |view: QueueView| -> Result<serde_json::Value, String> {
-        let q = Queue::load_default().map_err(|e| format!("{e:#}"))?;
-        match view {
-            QueueView::Entries => serde_json::to_value(&q.entries).map_err(|e| e.to_string()),
-            QueueView::Status => Ok(serde_json::Value::Array(status_entries(&q.entries))),
-        }
-    };
-    let add = |project: &Project,
-               dir: &Path,
-               p: &AddToQueueParams|
-     -> Result<serde_json::Value, String> {
-        let paths = ProjectPaths::new(dir);
-        let preset = match p.preset.as_deref() {
-            None => crate::export::default_preset(),
-            Some(name) => crate::export::all_from_config()
-                .into_iter()
-                .find(|x| x.name == name)
-                .ok_or_else(|| format!("unknown preset `{name}`"))?,
-        };
-        let range = crate::cli::parse_range(project, p.from.as_deref(), p.to.as_deref())
-            .map_err(|e| format!("{e:#}"))?;
-        if let Some(l) = p.lufs
-            && !(-70.0..=0.0).contains(&l)
-        {
-            return Err("lufs must be between -70 and 0".into());
-        }
-        let req = ExportRequest {
-            preset,
-            out: crate::export::default_output(&paths, &project.metadata),
-            range,
-            // -14 unless turned off (2026-10-28).
-            loudness: (p.normalize != Some(false)).then(|| Loudness {
-                target_lufs: p.lufs.unwrap_or(DEFAULT_LUFS),
-            }),
-            policy: EncoderPolicy::Auto,
-            captions: p.srt,
-        };
-        let series_name = project.metadata.series.as_deref().and_then(|id| {
-            let list = vodsmith_media::series::SeriesList::load_default().ok()?;
-            list.get(id).map(|s| s.name.clone())
-        });
-        let label = label_of(project, dir, series_name.as_deref());
-        let mut q = Queue::load_default().map_err(|e| format!("{e:#}"))?;
-        let id = q
-            .add(
-                project,
-                dir,
-                label,
-                QueuedRequest::from_request(&req, p.thumbnails),
-            )
-            .map_err(|e| format!("{e:#}"))?;
-        if p.upload {
-            q.set_upload(&id, true).map_err(|e| format!("{e:#}"))?;
-        }
-        let entry = q.get(&id).cloned();
-        serde_json::to_value(entry).map_err(|e| e.to_string())
-    };
-    let presets = || -> serde_json::Value {
-        let all = crate::export::all_from_config();
-        let default = crate::export::default_preset().name;
-        serde_json::json!({ "presets": all, "default": default })
-    };
-    vodsmith_api::render_queue::RenderQueueHook {
-        list: Arc::new(list),
-        add: Arc::new(add),
-        presets: Arc::new(presets),
-    }
-}
-
-/// The entries as the agent's `render_status` shows them: what, its state,
-/// its preset and loudness, and how much of the output is written.
-pub fn status_entries(entries: &[Entry]) -> Vec<serde_json::Value> {
-    #[derive(Serialize)]
-    struct StatusEntry<'a> {
-        id: &'a str,
-        label: &'a str,
-        #[serde(flatten)]
-        state: &'a State,
-        preset: &'a str,
-        lufs: Option<f64>,
-        out: &'a Path,
-        out_bytes: Option<u64>,
-    }
-    entries
-        .iter()
-        .filter_map(|e| {
-            serde_json::to_value(StatusEntry {
-                id: &e.id,
-                label: &e.label,
-                state: &e.state,
-                preset: &e.request.preset.name,
-                lufs: e.request.lufs,
-                out: &e.request.out,
-                out_bytes: std::fs::metadata(&e.request.out).ok().map(|m| m.len()),
-            })
-            .ok()
-        })
-        .collect()
-}
-
-/// What a project's last finished export was, in
-/// `.vodsmith/last-export.json`: its settings, so the library can queue it
-/// again the same way, and the revision it rendered, so "unrendered" means
-/// changed since. An export of a range goes in `last-range-export.json`
-/// instead, so it leaves the episode unrendered.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LastExport {
-    pub request: QueuedRequest,
-    pub revision: u64,
-    /// Unix seconds.
-    pub at: u64,
-}
-
-fn last_export_path(project_dir: &Path) -> PathBuf {
-    ProjectPaths::new(project_dir)
-        .state_dir()
-        .join(vodsmith_media::gallery::LAST_EXPORT_FILE)
-}
-
-pub fn last_export(project_dir: &Path) -> Option<LastExport> {
-    serde_json::from_slice(&std::fs::read(last_export_path(project_dir)).ok()?).ok()
-}
-
-/// The series' last export settings: `<queue dir>/series.json`.
-fn series_defaults_path() -> Option<PathBuf> {
-    default_dir().map(|d| d.join("series.json"))
-}
-
-fn series_defaults() -> std::collections::BTreeMap<String, QueuedRequest> {
-    series_defaults_path()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-
-/// After an export finished: remembers its settings for the project and
-/// its series. An export of a range is recorded apart from the whole
-/// video's, and the series keeps its settings without the range. Failing
-/// to write is only logged.
-pub fn record_export(project: &Project, project_dir: &Path, request: QueuedRequest) {
-    let path = match request.range {
-        Some(_) => ProjectPaths::new(project_dir)
-            .state_dir()
-            .join(vodsmith_media::gallery::LAST_RANGE_EXPORT_FILE),
-        None => last_export_path(project_dir),
-    };
-    let last = LastExport {
-        request: request.clone(),
-        revision: project.revision,
-        at: now(),
-    };
-    let write = || -> Result<()> {
-        write_atomic(&path, &serde_json::to_vec_pretty(&last)?)?;
-        if let (Some(series), Some(path)) = (&project.metadata.series, series_defaults_path()) {
-            let mut all = series_defaults();
-            all.insert(
-                series.clone(),
-                QueuedRequest {
-                    range: None,
-                    ..request
-                },
-            );
-            write_atomic(&path, &serde_json::to_vec_pretty(&all)?)?;
-        }
-        Ok(())
-    };
-    if let Err(e) = write() {
-        tracing::warn!("cannot remember the export settings: {e:#}");
-    }
-}
-
-/// Whether `project` was exported since its last change that reaches the
-/// video (a new title or release date does not need a new render).
-pub fn is_rendered(project: &Project, project_dir: &Path) -> bool {
-    vodsmith_media::gallery::rendered_state(project_dir, project.revision)
-        == vodsmith_media::gallery::Rendered::Current
-}
-
-/// How to queue an episode from the library: its last export's settings,
-/// else its series', else the first preset; the output follows the export
-/// folder, and the whole video renders (settings saved before range exports
-/// were kept apart may hold a range).
-pub fn request_for_episode(project: &Project, project_dir: &Path) -> QueuedRequest {
-    let paths = ProjectPaths::new(project_dir);
-    let out = crate::export::default_output(&paths, &project.metadata);
-    let remembered = last_export(project_dir).map(|l| l.request).or_else(|| {
-        let series = project.metadata.series.as_ref()?;
-        series_defaults().remove(series)
-    });
-    match remembered {
-        Some(r) => QueuedRequest {
-            out,
-            range: None,
-            ..r
-        },
-        None => QueuedRequest {
-            preset: crate::export::default_preset(),
-            out,
-            range: None,
-            lufs: Some(DEFAULT_LUFS),
-            lufs_chosen: false,
-            captions: false,
-            thumbnails: false,
-            encoder: auto(),
-        },
     }
 }
